@@ -14,6 +14,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import make_url, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -162,6 +163,45 @@ async def test_signed_out_tasks_require_authentication(checks):
     for response in responses:
         checks.assertEqual(response.status_code, 401)
         checks.assertEqual(response.headers["cache-control"], "no-store")
+
+
+@pytest.mark.asyncio
+async def test_task_list_distinguishes_empty_and_unavailable(checks):
+    """FEAT-001 TASK-004 AC-007: Preserve the owner's empty/error contract."""
+    token = token_urlsafe(32)
+    store = _UnitSessionStore(token)
+    repository = AsyncMock(spec=TaskRepository)
+    task = TaskResponse(
+        id=uuid4(), title="Private task", description=None, due_date=None,
+        priority="Medium", status="Active",
+    )
+    repository.list.side_effect = [
+        [task], [], SQLAlchemyError("private marker"),
+    ]
+    app = create_app()
+    app.state.task_repository = repository
+    app.dependency_overrides[get_store] = lambda: store
+    try:
+        async with _client(app, token) as client:
+            ready = await client.get(TASKS)
+            empty = await client.get(TASKS)
+            unavailable = await client.get(TASKS)
+            session = await client.get("/auth/session")
+        checks.assertEqual(ready.status_code, 200)
+        checks.assertEqual(ready.json(), {
+            "tasks": [task.model_dump(mode="json")], "has_tasks": True,
+        })
+        checks.assertEqual(empty.status_code, 200)
+        checks.assertEqual(empty.json(), {"tasks": [], "has_tasks": False})
+        checks.assertEqual(unavailable.status_code, 503)
+        checks.assertEqual(unavailable.json(), {"detail": "Unavailable"})
+        checks.assertEqual(session.status_code, 200)
+        checks.assertEqual(session.json(), {"account_id": str(store.owner)})
+        checks.assertEqual(repository.list.await_count, 3)
+        for arguments in repository.list.await_args_list:
+            checks.assertEqual(arguments.args, (store.owner,))
+    finally:
+        app.dependency_overrides.clear()
 
 
 @pytest_asyncio.fixture

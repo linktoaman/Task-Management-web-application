@@ -25,7 +25,7 @@ from app.main import create_app
 ISSUER = "https://id.example.test/company"
 ORIGIN = "https://tasks.example.test"
 CLIENT_ID = "task-workspace"
-TOKEN_AUTH_METHOD = "client_secret_basic"
+OIDC_CLIENT_AUTH_METHOD = "client_secret_basic"
 SUBJECT = "staff-subject"
 BEARER_SCHEME = "Bearer"
 WRITE_HEADERS = {"Origin": ORIGIN, "X-CSRF-Protection": "1"}
@@ -164,7 +164,7 @@ def identity(company_key, checks):
     settings = AuthSettings(
         issuer=ISSUER, client_id=CLIENT_ID, client_secret=token_urlsafe(32),
         callback_url=f"{ORIGIN}/auth/callback", signing_algorithm="RS256",
-        token_auth_method=TOKEN_AUTH_METHOD, attempt_seconds=60,
+        token_auth_method=OIDC_CLIENT_AUTH_METHOD, attempt_seconds=60,
         session_seconds=600, session_same_site="strict",
     )
     provider = OIDCProvider(settings, MockTransport(company.handle))
@@ -315,6 +315,27 @@ async def test_failed_sign_in_is_safe(identity, checks, failure):
         checks.assertNotIn(SESSION_COOKIE, client.cookies)
         checks.assertEqual(result.headers["Cache-Control"], "no-store")
         checks.assertEqual((await client.get("/api/fixture")).status_code, 401)
+
+
+@pytest.mark.asyncio
+async def test_session_status_only_returns_the_active_account(identity, checks):
+    """FEAT-001 TASK-004 AC-007: Verify the account and deny revocation."""
+    transport, store, company = identity
+    async with AsyncClient(transport=transport, base_url=ORIGIN) as client:
+        checks.assertEqual((await client.get("/auth/session")).status_code, 401)
+        state, _ = await start(client, company, checks)
+        checks.assertEqual((await finish(client, state)).status_code, 303)
+        token = client.cookies[SESSION_COOKIE]
+        account = await store.active_principal(token)
+        response = await client.get("/auth/session")
+        checks.assertEqual(response.status_code, 200)
+        checks.assertEqual(response.json(), {"account_id": str(account)})
+        checks.assertEqual(response.headers["Cache-Control"], "no-store")
+
+        await store.revoke(token)
+        denied = await client.get("/auth/session")
+        checks.assertEqual(denied.status_code, 401)
+        checks.assertNotIn(str(account), denied.text)
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 
 from secrets import token_urlsafe
 from typing import Annotated
+from uuid import UUID
 
 from authlib.common.errors import AuthlibBaseError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -37,6 +38,12 @@ class ErrorDetail(BaseModel):
     """Describe the JSON body returned for an HTTP error."""
 
     detail: str
+
+
+class SessionStatus(BaseModel):
+    """Identify the verified account without exposing session credentials."""
+
+    account_id: UUID
 
 
 def get_provider(request: Request) -> OIDCProvider | None:
@@ -138,6 +145,16 @@ async def callback(
         secure=True, httponly=True, samesite=settings.session_same_site,
     )
     return response
+
+
+@router.get(
+    "/session", response_model=SessionStatus,
+    summary="Check the current browser session",
+    responses={401: {"model": ErrorDetail}, 503: {"model": ErrorDetail}},
+)
+async def session_status(principal: CurrentPrincipal) -> SessionStatus:
+    """Revalidate the session and current account eligibility."""
+    return SessionStatus(account_id=principal.id)
 
 
 @router.post(
