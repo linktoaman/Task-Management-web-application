@@ -98,3 +98,8 @@ Before provisioning or enabling any managed collectors (ARC-OQ-002):
 Confirm probe criteria/window, the latency percentile and workload, recovery
 objectives, alert thresholds and routing, support and escalation ownership, and
 the approval owner under ARC-OQ-005/008 before launch validation.
+
+See the [CI release gates](ci/README.md), [infrastructure requirements](infra/README.md),
+and [release and recovery runbook](docs/release-and-recovery.md). Local build and
+liveness checks do not authorize deployment. Managed release and recovery evidence
+is pending the architecture decisions and rehearsals listed in the runbook.
