@@ -3,6 +3,7 @@
 From `backend/`, install the package dependencies and run migrations separately
 from the HTTP server. The first revision applies `001_identity.sql` for company
 principals, single-use sign-in attempts, and revocable sessions.
+The second revision applies `002_tasks.sql` for tasks and create retry keys.
 
 ```sh
 python -m app.migrate heads
@@ -34,8 +35,23 @@ or permission to enable or provision principals. The runtime also needs
 `UPDATE (revoked_at)` on `auth_session`. Leave cleanup of expired auth rows and
 offboarding to the separately approved operator workflow.
 
+For tasks, grant the runtime role `SELECT`, `INSERT` and `DELETE` on `task`,
+`UPDATE` on only its editable columns, and `SELECT` and `INSERT` on
+`task_submission`. The latter retains only the owner, key, task ID, and
+payload digest, including after a task is deleted, so a retry cannot recreate
+it. Do not configure a key expiry or purge schedule before ARC-OQ-006 is
+resolved.
+
+Task creation requires a fresh UUID in `Idempotency-Key` for each submission.
+An unchanged retry returns the current persisted task if it still exists;
+using that key with changed fields or after deletion returns `409`. Mutations
+acknowledge committed writes independently of list loading. If a subsequent
+list load fails, retry the load only. If a delete has an uncertain outcome,
+re-read the authenticated owner's list before deciding whether to retry. A
+`404` alone does not confirm deletion.
+
 Set `TASK_TEST_DATABASE_URL` to a disposable PostgreSQL database to include the
-identity integration tests in the backend test run. The test role needs schema
-creation privileges in that database; each fixture applies the identity
-migration in an isolated schema and drops the schema afterward. Never point
-this setting at a development or deployed application database.
+identity and task integration tests in the backend test run. The test role
+needs schema creation privileges in that database; each fixture applies the
+relevant migrations in an isolated schema and drops the schema afterward.
+Never point this setting at a development or deployed application database.
