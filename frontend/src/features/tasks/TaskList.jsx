@@ -1,3 +1,5 @@
+import TaskActions from './TaskActions.jsx';
+
 const dueDateFormatter = new Intl.DateTimeFormat('en-US', {
   dateStyle: 'medium',
   timeZone: 'UTC',
@@ -12,7 +14,9 @@ function TaskCell({ label, children }) {
   );
 }
 
-export default function TaskList({ tasks, renderTaskActions }) {
+export default function TaskList({
+  tasks, onEdit, onDelete, onStatusResolved, onSessionLost, refreshing,
+}) {
   return (
     <table className="task-table" role="table" aria-labelledby="task-list-heading">
       <thead role="rowgroup">
@@ -41,7 +45,9 @@ export default function TaskList({ tasks, renderTaskActions }) {
               ) : '—'}
             </TaskCell>
             <TaskCell label="Actions">
-              <div className="task-actions">{renderTaskActions?.(task) ?? '—'}</div>
+              <TaskActions task={task} onEdit={onEdit} onDelete={onDelete}
+                onStatusResolved={onStatusResolved} onSessionLost={onSessionLost}
+                refreshing={refreshing} />
             </TaskCell>
           </tr>
         ))}

@@ -5,10 +5,12 @@ async function request(path, { method = 'GET', signal, body, key } = {}) {
   }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (key !== undefined) {
     headers['Idempotency-Key'] = key;
   }
 
-  const response = await fetch(path, {
+  return fetch(path, {
     method,
     headers,
     credentials: 'same-origin',
@@ -18,7 +20,10 @@ async function request(path, { method = 'GET', signal, body, key } = {}) {
     signal,
     body: JSON.stringify(body),
   });
+}
 
+async function read(path, options) {
+  const response = await request(path, options);
   if (!response.ok && response.status !== 401) {
     throw new Error('Taskbook request failed');
   }
@@ -26,7 +31,7 @@ async function request(path, { method = 'GET', signal, body, key } = {}) {
 }
 
 export async function loadSession(signal) {
-  const response = await request('/auth/session', { signal });
+  const response = await read('/auth/session', { signal });
   if (response.status === 401) {
     return null;
   }
@@ -38,7 +43,7 @@ export async function loadSession(signal) {
 }
 
 export async function loadTasks(signal) {
-  const response = await request('/api/tasks', { signal });
+  const response = await read('/api/tasks', { signal });
   if (response.status === 401) {
     return { kind: 'signed-out' };
   }
@@ -50,12 +55,40 @@ export async function loadTasks(signal) {
 }
 
 export async function signOut() {
-  await request('/auth/sign-out', { method: 'POST' });
+  await read('/auth/sign-out', { method: 'POST' });
 }
 
-export async function createTask(title, key, signal) {
-  const response = await request('/api/tasks', {
-    method: 'POST', signal, body: { title }, key,
-  });
-  return response.status !== 401;
+async function write(path, options, expectedStatus) {
+  const response = await request(path, options);
+  switch (response.status) {
+    case expectedStatus: return { kind: 'saved' };
+    case 401: return { kind: 'signed-out' };
+    case 404: return { kind: 'missing' };
+    case 409: return { kind: 'conflict' };
+    case 422: {
+      const payload = await response.json().catch(() => null);
+      const fields = Array.isArray(payload?.fields) ? payload.fields : [];
+      return { kind: 'invalid', fields };
+    }
+    default:
+      return { kind: response.status >= 400 && response.status < 500 ? 'rejected' : 'uncertain' };
+  }
+}
+
+function taskPath(taskId) {
+  return `/api/tasks/${encodeURIComponent(taskId)}`;
+}
+
+export function createTask(body, key, signal) {
+  return write('/api/tasks', {
+    method: 'POST', signal, body, key,
+  }, 201);
+}
+
+export function updateTask(taskId, body, signal) {
+  return write(taskPath(taskId), { method: 'PATCH', signal, body }, 200);
+}
+
+export function deleteTask(taskId, signal) {
+  return write(taskPath(taskId), { method: 'DELETE', signal }, 204);
 }
