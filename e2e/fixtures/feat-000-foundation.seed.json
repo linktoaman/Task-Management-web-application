@@ -1,0 +1,177 @@
+{
+  "featureId": "FEAT-000",
+  "configuration": {
+    "source": "approved test configuration",
+    "missingValuePolicy": "block validation; do not substitute defaults",
+    "requiredKeys": {
+      "deployment": ["publicHttpsOrigin"],
+      "ARC-OQ-005": [
+        "probeObservationPoint",
+        "probeSuccessCriteria",
+        "probeCadence",
+        "probeWindow",
+        "missingProbeTreatment",
+        "availabilityTarget",
+        "probeAlertThreshold",
+        "rpoLimit",
+        "rtoLimit",
+        "recoveryClockStartRule",
+        "usableServiceCriteria"
+      ],
+      "ARC-OQ-008": ["supportRecipient", "productionApprover"]
+    }
+  },
+  "httpCases": {
+    "public-entry": {
+      "conditions": { "authenticated": false, "originFrom": "publicHttpsOrigin", "scheme": "https" },
+      "request": { "method": "GET", "path": "/" },
+      "expected": { "status": 200, "mediaType": "text/html", "sameOrigin": true, "bodyKind": "application document" }
+    },
+    "public-health": {
+      "conditions": { "authenticated": false, "originFrom": "publicHttpsOrigin", "scheme": "https" },
+      "request": { "method": "GET", "path": "/health" },
+      "expected": {
+        "status": 200,
+        "mediaType": "application/json",
+        "sameOrigin": true,
+        "exactBody": { "status": "ok" },
+        "excludedDetailCategories": ["identity", "task", "credential", "internal diagnostics"]
+      }
+    }
+  },
+  "promotionCases": {
+    "failed-check": {
+      "conditions": { "requiredChecks": "failed", "highestFinding": "none", "sbomPublished": true, "isolatedStagingVerified": true, "approval": "authorized" },
+      "expected": { "outcome": "blocked", "reason": "failed required check", "productionDeploymentStarted": false }
+    },
+    "high-finding": {
+      "conditions": { "requiredChecks": "passed", "highestFinding": "High", "sbomPublished": true, "isolatedStagingVerified": true, "approval": "authorized" },
+      "expected": { "outcome": "blocked", "reason": "High finding", "productionDeploymentStarted": false }
+    },
+    "critical-finding": {
+      "conditions": { "requiredChecks": "passed", "highestFinding": "Critical", "sbomPublished": true, "isolatedStagingVerified": true, "approval": "authorized" },
+      "expected": { "outcome": "blocked", "reason": "Critical finding", "productionDeploymentStarted": false }
+    },
+    "missing-sbom": {
+      "conditions": { "requiredChecks": "passed", "highestFinding": "none", "sbomPublished": false, "isolatedStagingVerified": true, "approval": "authorized" },
+      "expected": { "outcome": "blocked", "reason": "missing SBOM", "productionDeploymentStarted": false }
+    },
+    "missing-approval": {
+      "conditions": { "requiredChecks": "passed", "highestFinding": "none", "sbomPublished": true, "isolatedStagingVerified": true, "approval": "missing" },
+      "expected": { "outcome": "blocked", "reason": "missing approval", "productionDeploymentStarted": false }
+    },
+    "approved-promotion": {
+      "conditions": {
+        "requiredChecks": "passed",
+        "highestFinding": "none",
+        "sbomPublished": true,
+        "isolatedStagingVerified": true,
+        "approval": "authorized",
+        "approverFrom": "productionApprover",
+        "approvalScope": "verified staging artifact digest"
+      },
+      "expected": { "outcome": "promoted", "productionDeploymentStarted": true, "productionDigestMatchesStaging": true, "rebuilt": false }
+    }
+  },
+  "operationalCases": {
+    "staging-probe-alert": {
+      "conditions": {
+        "environment": "staging",
+        "controlledFailure": "liveness probe stops receiving successful responses until the configured rule triggers",
+        "configurationKeys": [
+          "probeObservationPoint", "probeSuccessCriteria", "probeCadence", "probeWindow",
+          "missingProbeTreatment", "availabilityTarget", "probeAlertThreshold", "supportRecipient"
+        ]
+      },
+      "request": { "method": "GET", "path": "/health" },
+      "expected": {
+        "evidence": ["window", "total scheduled probes", "successful probes", "uptime percentage"],
+        "alertDeliveredToConfiguredSupportRecipient": true
+      }
+    },
+    "compatible-rollback": {
+      "conditions": {
+        "environment": "staging",
+        "priorBuildCompatibleWithCurrentSchema": true,
+        "taskSavedByCandidate": "Review the release checklist",
+        "validWriteToTryAfterRollback": "Confirm the rollback evidence"
+      },
+      "expected": {
+        "outcome": "prior known-good artifact serving",
+        "databaseRestored": false,
+        "schemaUnchanged": true,
+        "candidateWriteStillReadable": true,
+        "newWriteSucceeds": true
+      }
+    },
+    "reconciled-restore": {
+      "conditions": {
+        "environment": "isolated recovery rehearsal",
+        "backupContains": {
+          "accounts": ["task-owner", "different-owner", "departing-user"],
+          "tasks": [
+            { "id": "retained-task", "owner": "task-owner", "title": "Confirm staging readiness" },
+            { "id": "deleted-task", "owner": "task-owner", "title": "Remove the obsolete checklist" }
+          ],
+          "activeSessionFor": "departing-user"
+        },
+        "postBackupChanges": { "deletedTask": "deleted-task", "revokedAccount": "departing-user" },
+        "taskForOwnershipChecks": "retained-task",
+        "configurationKeys": ["rpoLimit", "rtoLimit", "recoveryClockStartRule", "usableServiceCriteria"]
+      },
+      "expected": {
+        "outcome": "reconciled restore verified in isolation",
+        "recoveryEvidence": [
+          "incident reference time", "latest verified recoverable data time",
+          "recovery clock start time", "usable service time", "measured data age", "elapsed recovery time"
+        ],
+        "dataAgeWithinConfiguredRpo": true,
+        "elapsedRecoveryWithinConfiguredRto": true,
+        "retainedTaskReadableByOwner": true,
+        "crossOwnerAccessDenied": true,
+        "revokedAccessDenied": true,
+        "deletedTaskAbsent": true,
+        "userTrafficAllowed": false,
+        "liveDatabaseOverwritten": false
+      }
+    },
+    "ownership-unverified-restore": {
+      "conditions": {
+        "environment": "isolated recovery rehearsal",
+        "exposureRequested": true,
+        "dataAgeWithinConfiguredRpo": true,
+        "elapsedRecoveryWithinConfiguredRto": true,
+        "verification": { "ownership": "pending", "revocation": "passed", "deletion": "passed" }
+      },
+      "expected": { "outcome": "exposure blocked", "userTrafficAllowed": false, "liveDatabaseOverwritten": false }
+    },
+    "revocation-unverified-restore": {
+      "conditions": {
+        "environment": "isolated recovery rehearsal",
+        "exposureRequested": true,
+        "dataAgeWithinConfiguredRpo": true,
+        "elapsedRecoveryWithinConfiguredRto": true,
+        "verification": { "ownership": "passed", "revocation": "pending", "deletion": "passed" }
+      },
+      "expected": { "outcome": "exposure blocked", "userTrafficAllowed": false, "liveDatabaseOverwritten": false }
+    },
+    "unverified-restore": {
+      "conditions": {
+        "environment": "isolated recovery rehearsal",
+        "exposureRequested": true,
+        "dataAgeWithinConfiguredRpo": true,
+        "elapsedRecoveryWithinConfiguredRto": true,
+        "verification": { "ownership": "passed", "revocation": "passed", "deletion": "pending" }
+      },
+      "expected": { "outcome": "exposure blocked", "userTrafficAllowed": false, "liveDatabaseOverwritten": false }
+    }
+  },
+  "scenarios": {
+    "FAC-001": ["public-entry", "public-health"],
+    "FAC-002": ["failed-check", "high-finding", "critical-finding", "missing-sbom", "missing-approval", "approved-promotion"],
+    "FAC-003": [
+      "staging-probe-alert", "compatible-rollback", "reconciled-restore",
+      "ownership-unverified-restore", "revocation-unverified-restore", "unverified-restore"
+    ]
+  }
+}
