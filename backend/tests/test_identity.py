@@ -318,6 +318,27 @@ async def test_failed_sign_in_is_safe(identity, checks, failure):
 
 
 @pytest.mark.asyncio
+async def test_session_status_only_returns_the_active_account(identity, checks):
+    """FEAT-001 TASK-004 AC-007: Verify the account and deny revocation."""
+    transport, store, company = identity
+    async with AsyncClient(transport=transport, base_url=ORIGIN) as client:
+        checks.assertEqual((await client.get("/auth/session")).status_code, 401)
+        state, _ = await start(client, company, checks)
+        checks.assertEqual((await finish(client, state)).status_code, 303)
+        token = client.cookies[SESSION_COOKIE]
+        account = await store.active_principal(token)
+        response = await client.get("/auth/session")
+        checks.assertEqual(response.status_code, 200)
+        checks.assertEqual(response.json(), {"account_id": str(account)})
+        checks.assertEqual(response.headers["Cache-Control"], "no-store")
+
+        await store.revoke(token)
+        denied = await client.get("/auth/session")
+        checks.assertEqual(denied.status_code, 401)
+        checks.assertNotIn(str(account), denied.text)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "invalidation", ["expiry", "revoked", "disabled", "logout"],
 )
