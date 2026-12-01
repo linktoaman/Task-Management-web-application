@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import Workspace from './Workspace.jsx';
 import { loadTasks } from './taskApi.js';
 
-export default function TaskWorkspace({ onSessionLost }) {
+function useTaskList() {
   const [view, setView] = useState({ kind: 'loading' });
   const pending = view.kind === 'loading' ? view : null;
 
@@ -18,9 +18,21 @@ export default function TaskWorkspace({ onSessionLost }) {
         setView((current) => (current === pending ? next : current));
       }
     }
-    loadTasks(controller.signal).then(finish, () => finish({ kind: 'load-error' }));
+    loadTasks(controller.signal).then(finish, () => finish({
+      kind: 'load-error', tasks: pending.tasks,
+    }));
     return () => controller.abort();
   }, [pending]);
+
+  function refresh() {
+    setView((current) => ({ kind: 'loading', tasks: current.tasks }));
+  }
+
+  return { view, refresh };
+}
+
+export default function TaskWorkspace({ onSessionLost }) {
+  const { view, refresh } = useTaskList();
 
   useEffect(() => {
     if (view.kind === 'signed-out') {
@@ -28,20 +40,19 @@ export default function TaskWorkspace({ onSessionLost }) {
     }
   }, [view.kind, onSessionLost]);
 
-  function reload() {
-    setView({ kind: 'loading' });
-  }
-
   return (
     <div id="my-tasks">
-      {view.kind === 'ready' && (
-        <Workspace tasks={view.tasks} onCreated={reload} onSessionLost={onSessionLost} />
+      {view.tasks && (
+        <Workspace tasks={view.tasks} onRefresh={refresh} onSessionLost={onSessionLost}
+          refreshing={view.kind === 'loading'} loadError={view.kind === 'load-error'} />
       )}
-      {pending && <p className="message" role="status">Loading your tasks…</p>}
-      {view.kind === 'load-error' && (
+      {!view.tasks && view.kind === 'loading' && (
+        <p className="message" role="status">Loading your tasks…</p>
+      )}
+      {!view.tasks && view.kind === 'load-error' && (
         <section className="message" aria-labelledby="load-error-title">
           <h1 id="load-error-title" role="alert">We couldn’t load your tasks</h1>
-          <button className="button" type="button" onClick={reload}>Retry loading</button>
+          <button className="button" type="button" onClick={refresh}>Retry loading</button>
         </section>
       )}
     </div>
