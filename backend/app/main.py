@@ -18,6 +18,8 @@ from starlette.datastructures import MutableHeaders
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.auth.offboarding import DatabaseAuditWriter, OperatorAuthorization
+from app.auth.offboarding import router as offboarding_router
 from app.auth.oidc import AuthSettings, OIDCProvider
 from app.auth.routes import router as auth_router
 from app.auth.sessions import SessionStore
@@ -116,7 +118,11 @@ class BuildAssets(StaticFiles):
         await super().__call__(scope, receive, send)
 
 
-def create_app(build_dir: Path = BUILD_DIR) -> FastAPI:
+def create_app(
+    build_dir: Path = BUILD_DIR, *,
+    authorize_offboarding: OperatorAuthorization | None = None,
+    offboarding_audit_writer: DatabaseAuditWriter | None = None,
+) -> FastAPI:
     """Create the application without opening a database connection."""
     settings = WebSettings()
 
@@ -154,6 +160,13 @@ def create_app(build_dir: Path = BUILD_DIR) -> FastAPI:
     app.add_middleware(RequestTelemetry)
     app.include_router(auth_router)
     app.include_router(task_router)
+    if (
+        authorize_offboarding is not None
+        and offboarding_audit_writer is not None
+    ):
+        app.state.authorize_offboarding = authorize_offboarding
+        app.state.offboarding_audit_writer = offboarding_audit_writer
+        app.include_router(offboarding_router)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(

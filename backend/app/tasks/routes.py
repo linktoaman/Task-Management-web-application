@@ -20,7 +20,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
 from app.auth.principals import CurrentPrincipal
-from app.tasks.repository import SubmissionConflict, TaskRepository
+from app.tasks.repository import (
+    OwnerDisabled,
+    SubmissionConflict,
+    TaskRepository,
+)
 from app.tasks.schemas import (
     TaskCreate,
     TaskError,
@@ -64,6 +68,8 @@ class TaskRoute(APIRoute):
                 )
             except SQLAlchemyError:
                 raise HTTPException(503, "Unavailable") from None
+            except OwnerDisabled:
+                raise HTTPException(401, "Sign-in required") from None
 
         return handle
 
