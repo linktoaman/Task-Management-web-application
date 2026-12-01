@@ -25,6 +25,7 @@ from app.main import create_app
 ISSUER = "https://id.example.test/company"
 ORIGIN = "https://tasks.example.test"
 CLIENT_ID = "task-workspace"
+TOKEN_AUTH_METHOD = "client_secret_basic"
 SUBJECT = "staff-subject"
 BEARER_SCHEME = "Bearer"
 WRITE_HEADERS = {"Origin": ORIGIN, "X-CSRF-Protection": "1"}
@@ -163,7 +164,7 @@ def identity(company_key, checks):
     settings = AuthSettings(
         issuer=ISSUER, client_id=CLIENT_ID, client_secret=token_urlsafe(32),
         callback_url=f"{ORIGIN}/auth/callback", signing_algorithm="RS256",
-        token_auth_method="client_secret_basic", attempt_seconds=60,
+        token_auth_method=TOKEN_AUTH_METHOD, attempt_seconds=60,
         session_seconds=600, session_same_site="strict",
     )
     provider = OIDCProvider(settings, MockTransport(company.handle))

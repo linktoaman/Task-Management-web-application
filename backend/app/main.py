@@ -22,6 +22,8 @@ from app.auth.oidc import AuthSettings, OIDCProvider
 from app.auth.routes import router as auth_router
 from app.auth.sessions import SessionStore
 from app.db import create_runtime_engine
+from app.tasks.repository import TaskRepository
+from app.tasks.routes import router as task_router
 
 BUILD_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 PRIVATE_PREFIXES = {"api", "auth", "ops"}
@@ -136,6 +138,7 @@ def create_app(build_dir: Path = BUILD_DIR) -> FastAPI:
             application.state.auth_origin = auth_settings.origin
             application.state.oidc_provider = OIDCProvider(auth_settings)
             application.state.session_store = SessionStore(engine)
+            application.state.task_repository = TaskRepository(engine)
             yield
         finally:
             await engine.dispose()
@@ -150,6 +153,7 @@ def create_app(build_dir: Path = BUILD_DIR) -> FastAPI:
     app.state.auth_origin = None
     app.add_middleware(RequestTelemetry)
     app.include_router(auth_router)
+    app.include_router(task_router)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(
