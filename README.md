@@ -1,8 +1,8 @@
 # Task Management web application
 
 FastAPI serves the React production build at `/` and JSON process liveness at
-`GET /health` on the same origin. This scaffold does not implement authentication
-or task APIs. No database is needed for the browser shell or liveness probe.
+`GET /health` on the same origin. Company sign-in is opt-in; task APIs are not
+implemented yet. The browser shell and liveness probe do not query PostgreSQL.
 
 ## Local Build And Run
 
@@ -67,6 +67,30 @@ Provision a UTF-8 database. The runtime role should receive only required data
 grants. Limit database traffic to the application and migration identities and
 networks. Verify managed encryption at rest for both database and backups as
 part of ARC-OQ-002.
+
+## Company Identity
+
+Leave `TASK_AUTH_ENABLED` unset until Company IT approves the OIDC test tenant,
+staff provisioning and registered HTTPS callback (`/auth/callback`). Apply the
+identity migration first. Provision each eligible account with its verified
+issuer and subject, a stable UUID, and `enabled=true`; email is not an identity
+key. Ordinary staff cannot provision or revoke other accounts.
+
+To enable the provisional integration, set `TASK_AUTH_ENABLED=true`, database
+settings, and the following approved settings (all prefixed `TASK_AUTH_`):
+
+- `ISSUER`, `CLIENT_ID`, `CLIENT_SECRET` and `CALLBACK_URL`; inject the secret
+  through the platform secret facility.
+- `TOKEN_AUTH_METHOD` (`client_secret_basic` or `client_secret_post`) and
+  `SIGNING_ALGORITHM` (`RS256`, `PS256` or `ES256`).
+- `ATTEMPT_SECONDS`, `SESSION_SECONDS` and `SESSION_SAME_SITE` (`lax` or
+  `strict`). The short-lived callback binding uses `Lax` for the top-level GET.
+
+The browser signs in at `/auth/sign-in`. Session-backed writes, including
+`POST /auth/sign-out`, require the exact application `Origin` and the
+`X-CSRF-Protection: 1` header; do not enable cross-origin access to these routes.
+The confirmed cleanup, secret rotation, operators and retention policies remain
+deployment gates. Restrict access to the structured identity audit stream.
 
 ## Diagnostics And Deployment Gates
 
