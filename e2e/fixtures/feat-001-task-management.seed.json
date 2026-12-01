@@ -1,0 +1,233 @@
+{
+  "featureId": "FEAT-001",
+  "configuration": {
+    "source": "approved test configuration",
+    "missingValuePolicy": "block the affected staging check; do not substitute defaults",
+    "requiredKeys": {
+      "ARC-OQ-001": ["companyTestTenant", "testAccountEligibility"],
+      "ARC-OQ-004": ["operatorAuthorization", "retentionPolicy", "restoreReconciliation"],
+      "ARC-OQ-006": ["sessionPolicy", "csrfPolicy"],
+      "ARC-OQ-007": ["desktopBrowserViewports", "mobileBrowserViewports"]
+    },
+    "scope": "Synthetic accounts and tasks only. Reset seed state between scenarios. Task ownership is fixture metadata, not a task field."
+  },
+  "accounts": {
+    "avery": { "id": "00000000-0000-4000-8000-000000000001", "name": "Avery", "eligible": true },
+    "blair": { "id": "00000000-0000-4000-8000-000000000002", "name": "Blair", "eligible": true },
+    "casey": { "id": "00000000-0000-4000-8000-000000000003", "name": "Casey", "eligible": true },
+    "drew": { "id": "00000000-0000-4000-8000-000000000004", "name": "Drew", "eligible": true }
+  },
+  "tasks": {
+    "launch-brief": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000101",
+        "title": "Prepare the launch brief",
+        "description": "Summarize the risks",
+        "due_date": "2027-01-15",
+        "priority": "High",
+        "status": "Active"
+      },
+      "metadata": { "owner": "avery" }
+    },
+    "workshop-notes": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000102",
+        "title": "Archive the workshop notes",
+        "description": "File the decisions",
+        "due_date": null,
+        "priority": "Medium",
+        "status": "Completed"
+      },
+      "metadata": { "owner": "avery" }
+    },
+    "vendor-quote": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000103",
+        "title": "Review the vendor quote",
+        "description": "Compare the support options",
+        "due_date": null,
+        "priority": "Low",
+        "status": "Active"
+      },
+      "metadata": { "owner": "blair" }
+    },
+    "handover": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000104",
+        "title": "Prepare the handover checklist",
+        "description": null,
+        "due_date": null,
+        "priority": "Medium",
+        "status": "Active"
+      },
+      "metadata": { "owner": "drew" }
+    }
+  },
+  "signInCases": {
+    "declined-then-eligible": {
+      "account": "avery",
+      "attempts": ["declined", "successful"],
+      "expectedVisibleTask": "launch-brief",
+      "noTaskDataAfter": ["decline", "sign-out"]
+    },
+    "cross-device": {
+      "account": "avery",
+      "devices": ["laptop", "phone"],
+      "separateSessions": true,
+      "create": { "title": "Book the planning room" },
+      "edit": { "title": "Book the project room" }
+    }
+  },
+  "inputCases": {
+    "title-only": {
+      "account": "casey",
+      "input": { "title": "Draft the meeting agenda" },
+      "expected": { "priority": "Medium", "status": "Active", "description": null, "due_date": null }
+    },
+    "whitespace-title": {
+      "account": "casey",
+      "input": { "title": "   ", "description": "Bring the draft", "due_date": "2024-02-29", "priority": "High" },
+      "errorField": "title"
+    },
+    "impossible-date": {
+      "account": "casey",
+      "input": { "title": "Draft the meeting agenda", "description": "Bring the draft", "due_date": "2025-02-29", "priority": "High" },
+      "errorField": "due_date"
+    },
+    "unsupported-priority-request": {
+      "account": "casey",
+      "operation": "create",
+      "channel": "direct request",
+      "input": { "title": "Draft the meeting agenda", "description": "Bring the draft", "due_date": "2024-02-29", "priority": "Urgent" },
+      "expectedResponse": { "status": 422, "body": { "detail": "Invalid request", "fields": ["priority"] } },
+      "verifyList": "no-tasks"
+    },
+    "past-date-and-clear": {
+      "task": "launch-brief",
+      "edit": { "title": "Review the launch brief", "description": "Check the final figures", "due_date": "2024-02-29", "priority": "Low" },
+      "clear": { "description": null, "due_date": null }
+    }
+  },
+  "listCases": {
+    "no-tasks": { "account": "casey", "expectedTasks": [], "has_tasks": false },
+    "status-transition": { "task": "launch-brief", "query": "launch", "priority": "High", "statuses": ["Active", "Completed", "Active"] },
+    "deleted-task-absent": { "task": "workshop-notes", "query": "workshop", "expectedPresentAfterCancel": true, "expectedPresentAfterConfirm": false },
+    "avery-private-list": {
+      "account": "avery",
+      "expectedTasks": ["launch-brief", "workshop-notes"],
+      "absentTasks": ["vendor-quote", "handover"],
+      "emptySearch": "vendor quote"
+    },
+    "blair-private-list": {
+      "account": "blair",
+      "expectedTasks": ["vendor-quote"],
+      "absentTasks": ["launch-brief", "workshop-notes", "handover"],
+      "emptySearch": "launch brief"
+    }
+  },
+  "requestFailureCases": {
+    "browser-priority-field-error": {
+      "account": "casey",
+      "operation": "create",
+      "channel": "browser",
+      "input": { "title": "Draft the meeting agenda", "description": "Bring the draft", "due_date": "2024-02-29", "priority": "High" },
+      "controlledResponse": { "status": 422, "body": { "detail": "Invalid request", "fields": ["priority"] } },
+      "expected": { "errorField": "priority", "draftUnchanged": true, "committed": false }
+    },
+    "list-failure": {
+      "account": "avery", "operation": "list", "firstAttempt": { "status": 503, "outcome": "no tasks returned" },
+      "retryExpectedTasks": ["launch-brief", "workshop-notes"]
+    },
+    "create-failure": {
+      "account": "casey", "operation": "create", "firstAttempt": { "status": 503, "committed": false },
+      "input": { "title": "Draft the meeting agenda", "description": "Bring the draft", "due_date": "2024-02-29", "priority": "High" },
+      "expectedCountAfterRetry": 1
+    },
+    "edit-failure": {
+      "account": "avery", "task": "launch-brief", "operation": "edit", "firstAttempt": { "status": 503, "committed": false },
+      "input": { "title": "Review the launch brief", "description": "Check the final figures", "due_date": "2024-02-29", "priority": "Low" },
+      "retryExpected": "submitted values persisted"
+    },
+    "complete-failure": {
+      "account": "avery", "task": "launch-brief", "operation": "complete", "firstAttempt": { "status": 503, "committed": false },
+      "retryExpectedStatus": "Completed"
+    },
+    "reopen-failure": {
+      "account": "avery", "task": "workshop-notes", "operation": "reopen", "firstAttempt": { "status": 503, "committed": false },
+      "retryExpectedStatus": "Active"
+    },
+    "delete-failure": {
+      "account": "avery", "task": "workshop-notes", "operation": "delete", "firstAttempt": { "status": 503, "committed": false },
+      "retryExpectedPresent": false
+    }
+  },
+  "accessCases": {
+    "cross-owner-write-denial": {
+      "attempts": [
+        { "account": "avery", "task": "vendor-quote", "operations": ["edit", "complete", "delete"] },
+        { "account": "blair", "task": "launch-brief", "operations": ["edit", "complete", "delete"] },
+        { "account": "blair", "task": "workshop-notes", "operations": ["edit", "reopen", "delete"] }
+      ],
+      "verifyLists": ["avery-private-list", "blair-private-list"],
+      "expected": { "denied": true, "disclosesTaskContents": false, "confirmsTaskExists": false, "tasksChanged": false }
+    },
+    "signed-out-denial": {
+      "session": "signed out", "tasks": ["launch-brief", "workshop-notes"],
+      "operations": ["list", "create", "edit", "complete", "reopen", "delete"],
+      "expected": { "denied": true, "disclosesTaskContents": false, "tasksChanged": false }
+    },
+    "csrf-denial": {
+      "account": "avery", "tasks": ["launch-brief", "workshop-notes"],
+      "conditions": ["missing required request protection", "disallowed origin"],
+      "operations": ["create", "edit", "complete", "reopen", "delete"],
+      "expected": { "denied": true, "disclosesTaskContents": false, "tasksChanged": false }
+    }
+  },
+  "operationalCases": {
+    "offboarding": {
+      "subject": "drew",
+      "attemptedBy": ["ordinary signed-in account", "authorized IT operator"],
+      "expected": {
+        "ordinaryRequestDenied": true, "sessionWorksAfterOrdinaryDenial": true, "operatorRequestSucceeds": true,
+        "restrictedRevocationEvidence": true, "existingSessionReadDenied": true, "existingSessionWriteDenied": true,
+        "freshAccessDenied": true, "unaffectedAccount": "avery"
+      }
+    },
+    "retention-and-restore": {
+      "environment": "isolated recovery rehearsal",
+      "backupTasks": ["launch-brief", "workshop-notes", "vendor-quote", "handover"],
+      "backupAccountInitiallyEligible": "drew",
+      "postBackupChanges": { "deletedTask": "workshop-notes", "revokedAccount": "drew" },
+      "purgeEligibility": "approved policy marks Drew's retained task data eligible",
+      "expected": {
+        "restrictedPurgeEvidence": true, "exposureBeforeVerification": false, "liveDataChanged": false,
+        "retainedTask": "launch-brief", "absentTasks": ["workshop-notes", "handover"],
+        "unauthorizedAccount": "blair", "revokedAccessStillDenied": "drew"
+      }
+    }
+  },
+  "journeyCases": {
+    "approved-viewport-journey": {
+      "account": "avery", "title": "Plan the team check-in",
+      "matrixFrom": ["desktopBrowserViewports", "mobileBrowserViewports"],
+      "expected": { "controlsClipped": false, "horizontalPageScrolling": false, "validationReadable": true }
+    },
+    "desktop-keyboard-journey": {
+      "account": "avery", "title": "Plan the team check-in", "matrixFrom": ["desktopBrowserViewports"],
+      "expected": {
+        "keyboardOnly": true, "visibleFocus": true, "fieldsLabeled": true, "titleErrorAnnounced": true,
+        "initialFocusInsideDialog": true, "focusStaysWithinDialog": true, "escapeRestoresTriggerFocus": true,
+        "confirmMovesFocusToUsableControl": true
+      }
+    }
+  },
+  "scenarios": {
+    "FAC-001": ["avery", "launch-brief", "declined-then-eligible", "cross-device"],
+    "FAC-002": ["no-tasks", "title-only", "whitespace-title", "impossible-date", "unsupported-priority-request", "browser-priority-field-error", "past-date-and-clear"],
+    "FAC-003": ["launch-brief", "status-transition"],
+    "FAC-004": ["workshop-notes", "deleted-task-absent"],
+    "FAC-005": ["no-tasks", "list-failure", "create-failure", "edit-failure", "complete-failure", "reopen-failure", "delete-failure"],
+    "FAC-006": ["avery-private-list", "blair-private-list", "cross-owner-write-denial", "signed-out-denial", "csrf-denial", "offboarding", "retention-and-restore"],
+    "FAC-007": ["approved-viewport-journey", "desktop-keyboard-journey"]
+  }
+}
