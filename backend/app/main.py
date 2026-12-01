@@ -2,6 +2,8 @@
 
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -9,15 +11,23 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.auth.oidc import AuthSettings, OIDCProvider
+from app.auth.routes import router as auth_router
+from app.auth.sessions import SessionStore
+from app.db import create_runtime_engine
+
 BUILD_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-RESERVED = {"api", "assets", "health", "docs", "redoc", "openapi.json"}
+PRIVATE_PREFIXES = {"api", "auth", "ops"}
+RESERVED = PRIVATE_PREFIXES | {
+    "assets", "health", "docs", "redoc", "openapi.json",
+}
 REQUEST_LOG = logging.getLogger("app.requests")
 
 
@@ -26,6 +36,7 @@ class WebSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TASK_")
     docs_enabled: bool = False
+    auth_enabled: bool = False
 
 
 class HealthResponse(BaseModel):
@@ -49,6 +60,8 @@ class RequestTelemetry:
 
         started_at = perf_counter()
         request_id = uuid4().hex
+        scope.setdefault("state", {})["request_id"] = request_id
+        first_segment = scope["path"].lstrip("/").split("/", 1)[0]
         status_code = None
         failed = False
 
@@ -56,7 +69,14 @@ class RequestTelemetry:
             nonlocal status_code
             if message["type"] == "http.response.start":
                 status_code = message["status"]
-                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = request_id
+                if (
+                    first_segment in PRIVATE_PREFIXES
+                    or scope.get("task.private")
+                ):
+                    headers["Cache-Control"] = "no-store"
+                    headers["Referrer-Policy"] = "no-referrer"
             await send(message)
 
         try:
@@ -97,13 +117,39 @@ class BuildAssets(StaticFiles):
 def create_app(build_dir: Path = BUILD_DIR) -> FastAPI:
     """Create the application without opening a database connection."""
     settings = WebSettings()
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        if not settings.auth_enabled:
+            yield
+            return
+        try:
+            auth_settings = AuthSettings()
+            engine = create_runtime_engine()
+        except (ValidationError, ValueError):
+            raise RuntimeError("Invalid identity configuration") from None
+        try:
+            for name in ("authlib", "httpx", "httpcore"):
+                logger = logging.getLogger(name)
+                logger.handlers = [logging.NullHandler()]
+                logger.propagate = False
+            application.state.auth_origin = auth_settings.origin
+            application.state.oidc_provider = OIDCProvider(auth_settings)
+            application.state.session_store = SessionStore(engine)
+            yield
+        finally:
+            await engine.dispose()
+
     app = FastAPI(
+        lifespan=lifespan,
         docs_url="/docs" if settings.docs_enabled else None,
         redoc_url="/redoc" if settings.docs_enabled else None,
         openapi_url="/openapi.json" if settings.docs_enabled else None,
         redirect_slashes=False,
     )
+    app.state.auth_origin = None
     app.add_middleware(RequestTelemetry)
+    app.include_router(auth_router)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(
