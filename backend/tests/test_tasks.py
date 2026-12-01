@@ -14,7 +14,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import make_url, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -204,6 +204,128 @@ async def test_task_list_distinguishes_empty_and_unavailable(checks):
         app.dependency_overrides.clear()
 
 
+@pytest.mark.asyncio
+async def test_same_build_task_openapi(monkeypatch, checks):
+    """FEAT-001 TASK-006 AC-011: Verify typed same-build API contracts."""
+    monkeypatch.setenv("TASK_DOCS_ENABLED", "true")
+    async with _client(create_app()) as client:
+        response = await client.get("/openapi.json")
+
+    checks.assertEqual(response.status_code, 200)
+    spec = response.json()
+    paths = spec["paths"]
+    for route, method in (
+        ("/auth/sign-in", "get"), ("/auth/callback", "get"),
+        ("/auth/session", "get"), ("/auth/sign-out", "post"),
+    ):
+        checks.assertIn(method, paths[route])
+    collection = paths[TASKS]
+    item = paths[f"{TASKS}/{{task_id}}"]
+    schemas = spec["components"]["schemas"]
+    response_schemas = {}
+    for operation, status, name in (
+        (collection["get"], "200", "TaskList"),
+        (collection["post"], "201", "TaskResponse"),
+        (item["patch"], "200", "TaskResponse"),
+        (collection["post"], "422", "TaskValidationError"),
+        (item["patch"], "422", "TaskValidationError"),
+    ):
+        content = operation["responses"][status]["content"]
+        reference = content["application/json"]["schema"]["$ref"]
+        checks.assertEqual(reference, f"#/components/schemas/{name}")
+        response_schemas[name] = schemas[reference.rsplit("/", 1)[-1]]
+
+    for name, fields in (
+        ("TaskResponse", {
+            "id": {"type": "string", "format": "uuid"},
+            "title": {"type": "string"},
+            "description": {"anyOf": [
+                {"type": "string"}, {"type": "null"},
+            ]},
+            "due_date": {"anyOf": [
+                {"type": "string", "format": "date"}, {"type": "null"},
+            ]},
+            "priority": {
+                "type": "string", "enum": ["Low", "Medium", "High"],
+            },
+            "status": {"type": "string", "enum": ["Active", "Completed"]},
+        }),
+        ("TaskList", {
+            "tasks": {
+                "type": "array",
+                "items": {"$ref": "#/components/schemas/TaskResponse"},
+            },
+            "has_tasks": {"type": "boolean"},
+        }),
+        ("TaskValidationError", {
+            "detail": {"type": "string"},
+            "fields": {"type": "array", "items": {"type": "string"}},
+        }),
+    ):
+        schema = response_schemas[name]
+        checks.assertEqual(schema["type"], "object")
+        checks.assertCountEqual(schema["required"], fields)
+        checks.assertEqual(set(schema["properties"]), set(fields))
+        for field, expected in fields.items():
+            properties = schema["properties"][field]
+            contract = {
+                key: value for key, value in properties.items()
+                if key not in {"title", "description"}
+            }
+            checks.assertEqual(contract, expected, f"{name}.{field}")
+
+    create, patch = collection["post"], item["patch"]
+    for operation, parameter, location in (
+        (create, "Idempotency-Key", "header"),
+        (patch, "task_id", "path"),
+        (item["delete"], "task_id", "path"),
+    ):
+        field = next(value for value in operation["parameters"]
+                     if value["name"] == parameter)
+        checks.assertEqual(field["in"], location)
+        checks.assertTrue(field["required"])
+        checks.assertEqual(field["schema"]["format"], "uuid")
+    for operation, required_fields in ((create, ["title"]), (patch, [])):
+        body = operation["requestBody"]
+        checks.assertTrue(body["required"])
+        schema = body["content"]["application/json"]["schema"]
+        checks.assertFalse(schema["additionalProperties"])
+        checks.assertEqual(schema.get("required", []), required_fields)
+        checks.assertNotIn("owner_id", schema["properties"])
+    checks.assertNotIn("content", item["delete"]["responses"]["204"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE"])
+async def test_task_writes_require_csrf_before_repository(method, checks):
+    """FEAT-001 TASK-006 AC-011: Reject writes without same-origin CSRF."""
+    token = token_urlsafe(32)
+    store = _UnitSessionStore(token)
+    repository = AsyncMock(spec=TaskRepository)
+    app = create_app()
+    app.state.auth_origin = ORIGIN
+    app.state.task_repository = repository
+    app.dependency_overrides[get_store] = lambda: store
+    path = TASKS if method == "POST" else f"{TASKS}/{uuid4()}"
+    payload = {} if method == "DELETE" else {"json": {"title": "Review"}}
+    try:
+        async with _client(app, token) as client:
+            client.headers.clear()
+            for headers in (
+                {"Origin": ORIGIN},
+                {"X-CSRF-Protection": "1"},
+                {**WRITE_HEADERS, "Origin": "https://other.example.test"},
+            ):
+                denied = await client.request(
+                    method, path, headers={**headers, **_key()}, **payload,
+                )
+                checks.assertEqual(denied.status_code, 403)
+                checks.assertEqual(denied.headers["cache-control"], "no-store")
+        checks.assertEqual(repository.mock_calls, [])
+    finally:
+        app.dependency_overrides.clear()
+
+
 @pytest_asyncio.fixture
 async def postgres_tasks():
     """Provision two enabled principals and sessions in a disposable schema."""
@@ -373,3 +495,39 @@ async def test_postgres_owner_and_retry_isolation(postgres_tasks, checks):
         checks.assertEqual((await other.get(TASKS)).json(), {
             "tasks": [theirs.json()], "has_tasks": True,
         })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("overrides", "sqlstate"), [
+    ({"title": " \t "}, "23514"),
+    ({"priority": "Urgent"}, "23514"),
+    ({"status": "Archived"}, "23514"),
+    ({"owner": None}, "23502"),
+    ({"owner": "missing"}, "23503"),
+])
+async def test_postgres_rejects_invalid_task_rows(
+    postgres_tasks, overrides, sqlstate, checks,
+):
+    """FEAT-001 TASK-006 AC-011: Enforce checks outside the API layer."""
+    _, engine, _ = postgres_tasks
+    async with engine.connect() as connection:
+        owner = await connection.scalar(text(
+            "SELECT id FROM auth_principal WHERE enabled LIMIT 1",
+        ))
+    values = {
+        "owner": owner, "title": "Review", "priority": "Medium",
+        "status": "Active", **overrides,
+    }
+    if values["owner"] == "missing":
+        values["owner"] = uuid4()
+    with pytest.raises(IntegrityError) as error:
+        async with engine.begin() as connection:
+            await connection.execute(text("""
+                INSERT INTO task (owner_id, title, priority, status)
+                VALUES (:owner, :title, :priority, :status)
+            """), values)
+    checks.assertEqual(error.value.orig.sqlstate, sqlstate)
+    async with engine.connect() as connection:
+        checks.assertEqual(await connection.scalar(text(
+            "SELECT count(*) FROM task",
+        )), 0)
