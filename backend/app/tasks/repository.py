@@ -13,6 +13,13 @@ class SubmissionConflict(Exception):
     """Indicate that a submission key cannot be reused for this create."""
 
 
+class OwnerDisabled(Exception):
+    """Indicate that the account is not enabled for task access."""
+
+
+_LOCK_OWNER = text("""
+    SELECT id FROM auth_principal WHERE id = :owner_id AND enabled FOR SHARE
+""")
 _LIST = text("""
     SELECT id, title, description, due_date, priority, status FROM task
     WHERE owner_id = :owner_id ORDER BY id
@@ -53,6 +60,14 @@ _DELETE = text("""
 """)
 
 
+async def _require_enabled_owner(
+    connection: AsyncConnection, owner_id: UUID,
+) -> None:
+    owner = await connection.execute(_LOCK_OWNER, {"owner_id": owner_id})
+    if owner.scalar_one_or_none() is None:
+        raise OwnerDisabled
+
+
 async def _get(
     connection: AsyncConnection, owner_id: UUID, task_id: UUID,
 ) -> TaskResponse | None:
@@ -71,7 +86,8 @@ class TaskRepository:
 
     async def list(self, owner_id: UUID) -> list[TaskResponse]:
         """Read the owner's committed tasks in a stable order."""
-        async with self.engine.connect() as connection:
+        async with self.engine.begin() as connection:
+            await _require_enabled_owner(connection, owner_id)
             result = await connection.execute(_LIST, {"owner_id": owner_id})
             return [
                 TaskResponse.model_validate(row) for row in result.mappings()
@@ -90,6 +106,7 @@ class TaskRepository:
             "task_id": uuid4(),
         }
         async with self.engine.begin() as connection:
+            await _require_enabled_owner(connection, owner_id)
             claim = await connection.execute(_CLAIM, params)
             if claim.scalar_one_or_none() is not None:
                 result = await connection.execute(
@@ -111,6 +128,7 @@ class TaskRepository:
     ) -> TaskResponse | None:
         """Apply only supplied fields and return the committed result."""
         async with self.engine.begin() as connection:
+            await _require_enabled_owner(connection, owner_id)
             if not changes:
                 return await _get(connection, owner_id, task_id)
             params = {"owner_id": owner_id, "task_id": task_id}
@@ -128,6 +146,7 @@ class TaskRepository:
     async def delete(self, owner_id: UUID, task_id: UUID) -> bool:
         """Permanently remove the owner's row and acknowledge after commit."""
         async with self.engine.begin() as connection:
+            await _require_enabled_owner(connection, owner_id)
             result = await connection.execute(
                 _DELETE, {"owner_id": owner_id, "task_id": task_id},
             )
