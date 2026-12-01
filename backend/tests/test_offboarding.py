@@ -2,16 +2,17 @@
 
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from importlib import import_module
 from os import getenv
+from pathlib import Path
 from secrets import token_urlsafe
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from alembic import command
+from alembic.config import Config
 from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from fastapi import HTTPException
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import make_url, text
@@ -281,17 +282,20 @@ async def test_stale_authorization_cannot_reach_task_rows(checks):
         checks.assertEqual(call.args[1], {"owner_id": owner_id})
 
 
-def _migrate(connection):
-    versions = (
-        "001_company_identity", "002_owner_tasks", "003_offboarding_retention",
-    )
-    with Operations.context(MigrationContext.configure(connection)):
-        for version in versions:
-            import_module(f"migrations.versions.{version}").upgrade()
+def _migrate(connection, target):
+    config = Config()
+    migrations = Path(__file__).resolve().parents[1] / "migrations"
+    config.set_main_option("script_location", str(migrations))
+    config.attributes["connection"] = connection
+    command.upgrade(config, target)
+
+
+def _current_revision(connection):
+    return MigrationContext.configure(connection).get_current_revision()
 
 
 @pytest_asyncio.fixture
-async def postgres_engine():
+async def postgres_engine(request):
     """Create a fenced schema in a disposable PostgreSQL database."""
     database_url = getenv("TASK_TEST_DATABASE_URL")
     if not database_url:
@@ -307,7 +311,9 @@ async def postgres_engine():
         async with admin.begin() as connection:
             await connection.execute(CreateSchema(schema))
         async with engine.begin() as connection:
-            await connection.run_sync(_migrate)
+            await connection.run_sync(
+                _migrate, getattr(request, "param", "head"),
+            )
         yield engine
     finally:
         await engine.dispose()
@@ -343,6 +349,70 @@ async def _prepare_session(store):
     await store.save_attempt(state, browser, attempt, 60)
     await store.consume_attempt(state, browser)
     return state, browser, token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres_engine", ["002_tasks"], indirect=True)
+async def test_retention_upgrade_preserves_prior_task_data(
+    postgres_engine, checks,
+):
+    """FEAT-001 TASK-006 AC-011: Preserve prior tasks and sessions."""
+    engine = postgres_engine
+    async with engine.connect() as connection:
+        previous = await connection.run_sync(_current_revision)
+    checks.assertEqual(previous, "002_tasks")
+    owner, task_id = await _insert_owner(engine)
+    store = SessionStore(engine)
+    state, browser, token = await _prepare_session(store)
+    checks.assertEqual(await store.rotate(
+        ISSUER, str(owner), state, browser, token, 600,
+    ), owner)
+    repository = TaskRepository(engine)
+    submission = uuid4()
+    draft = TaskCreate(title="Existing submission")
+    before = await repository.create(owner, submission, draft)
+
+    async with engine.begin() as connection:
+        await connection.run_sync(_migrate, "head")
+    async with engine.connect() as connection:
+        current = await connection.run_sync(_current_revision)
+    checks.assertEqual(current, "003_offboarding_retention")
+
+    checks.assertEqual(await store.active_principal(token), owner)
+    checks.assertCountEqual(
+        [task.id for task in await repository.list(owner)],
+        [task_id, before.id],
+    )
+    checks.assertEqual(
+        await repository.create(owner, submission, draft), before,
+    )
+    checks.assertEqual(await purge_eligible_tasks(
+        engine,
+        retention=timedelta(days=1),
+        audit_writer=DatabaseAuditWriter(),
+    ), 0)
+    async with engine.connect() as connection:
+        checks.assertEqual((await connection.execute(text("""
+            SELECT enabled, retention_started_at
+            FROM auth_principal WHERE id = :owner
+        """), {"owner": owner})).one(), (True, None))
+
+
+def test_revoke_openapi_requires_operator_integration(checks):
+    """FEAT-001 TASK-006 AC-011: Publish the opt-in revoke contract only."""
+    route = "/ops/accounts/{principal_id}/revoke"
+    checks.assertNotIn(route, create_app().openapi()["paths"])
+    app = create_app(
+        authorize_offboarding=_allow,
+        offboarding_audit_writer=DatabaseAuditWriter(),
+    )
+    operation = app.openapi()["paths"][route]["post"]
+    parameter = operation["parameters"][0]
+    checks.assertEqual(parameter["name"], "principal_id")
+    checks.assertEqual(parameter["schema"]["format"], "uuid")
+    checks.assertTrue(
+        {"200", "403", "404", "422", "503"} <= operation["responses"].keys(),
+    )
 
 
 @pytest.mark.asyncio

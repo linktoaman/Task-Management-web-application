@@ -280,9 +280,11 @@ async def test_new_sign_in_supersedes_in_flight_callback(identity, checks):
     "issuer", "audience", "signature", "expired", "state", "nonce", "disabled",
     "unprovisioned", "browser", "provider_denied",
 ])
-async def test_failed_sign_in_is_safe(identity, checks, failure):
-    """7415ae8993b948b0ba46207b88bb7a41 TASK-001 AC-001: Deny safely."""
+async def test_failed_sign_in_is_safe(identity, checks, failure, caplog):
+    """FEAT-001 TASK-006 AC-011: Redact failed callbacks in app logs."""
     transport, store, company = identity
+    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.WARNING, logger="httpx")
     overrides = {
         "issuer": {"iss": "https://other.example.test"},
         "audience": {"aud": "other-client"},
@@ -295,7 +297,8 @@ async def test_failed_sign_in_is_safe(identity, checks, failure):
         company.token_key = RSAKey.generate_key(2048)
     store.enabled = failure != "disabled"
     async with AsyncClient(transport=transport, base_url=ORIGIN) as client:
-        state, _ = await start(client, company, checks)
+        state, binding = await start(client, company, checks)
+        issued_state = state
         if failure == "state":
             state = "a" * 43
         if failure == "browser":
@@ -315,6 +318,26 @@ async def test_failed_sign_in_is_safe(identity, checks, failure):
         checks.assertNotIn(SESSION_COOKIE, client.cookies)
         checks.assertEqual(result.headers["Cache-Control"], "no-store")
         checks.assertEqual((await client.get("/api/fixture")).status_code, 401)
+        checks.assertEqual((await client.get("/api/tasks")).status_code, 401)
+
+    request_id = result.headers["X-Request-ID"]
+    messages = [
+        (record.name, json.loads(record.getMessage()))
+        for record in caplog.records
+        if record.name in {"app.requests", "app.auth.audit"}
+    ]
+    correlated = {
+        name: data for name, data in messages
+        if data["request_id"] == request_id
+    }
+    checks.assertEqual(correlated["app.requests"]["route"], "/auth/callback")
+    checks.assertEqual(correlated["app.requests"]["status"], 400)
+    checks.assertNotEqual(correlated["app.auth.audit"]["outcome"], "succeeded")
+    for marker in (
+        issued_state, state, binding, "private-code-marker",
+        "private-provider-error", "unknown-subject", SUBJECT,
+    ):
+        checks.assertNotIn(marker, caplog.text)
 
 
 @pytest.mark.asyncio
