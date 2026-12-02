@@ -9,6 +9,7 @@ from fastapi import (
     Depends,
     Header,
     HTTPException,
+    Query,
     Request,
     Response,
 )
@@ -26,6 +27,9 @@ from app.tasks.repository import (
     TaskRepository,
 )
 from app.tasks.schemas import (
+    ListStatus,
+    Priority,
+    SearchQuery,
     TaskCreate,
     TaskError,
     TaskList,
@@ -35,7 +39,10 @@ from app.tasks.schemas import (
 )
 
 _BODY_FIELDS = {"title", "description", "due_date", "priority", "status"}
-_REQUEST_FIELDS = {("path", "task_id"), ("header", "Idempotency-Key")}
+_REQUEST_FIELDS = {
+    ("path", "task_id"), ("header", "Idempotency-Key"),
+    ("query", "query"), ("query", "status"), ("query", "priority"),
+}
 _TaskBody = TypeVar("_TaskBody", TaskCreate, TaskPatch)
 _CREATE_BODY = TypeAdapter(TaskCreate)
 _PATCH_BODY = TypeAdapter(TaskPatch)
@@ -115,14 +122,15 @@ def _body_openapi(adapter: TypeAdapter[_TaskBody]) -> dict:
     }}
 
 
-def _repository(request: Request) -> TaskRepository:
+def get_task_repository(request: Request) -> TaskRepository:
+    """Return the task repository configured for this application."""
     repository = getattr(request.app.state, "task_repository", None)
     if repository is None:
         raise HTTPException(503, "Unavailable")
     return repository
 
 
-Repository = Annotated[TaskRepository, Depends(_repository)]
+Repository = Annotated[TaskRepository, Depends(get_task_repository)]
 SubmissionKey = Annotated[
     UUID, Header(alias="Idempotency-Key", description="UUID for this create."),
 ]
@@ -141,13 +149,39 @@ router = APIRouter(
 )
 
 
-@router.get("", response_model=TaskList, summary="List owned tasks")
+@router.get(
+    "", response_model=TaskList, summary="List owned tasks",
+    description=(
+        "Applies all supplied filters together. Tasks remain ordered by ID. "
+        "The total and has_tasks describe the unfiltered owned list, "
+        "even when no tasks match."
+    ),
+    responses=_VALIDATION,
+)
 async def list_tasks(
-    principal: CurrentPrincipal, repository: Repository,
+    request: Request, principal: CurrentPrincipal, repository: Repository,
+    query: Annotated[SearchQuery, Query(description=(
+        "Case-insensitive literal title substring. Surrounding whitespace "
+        "is trimmed; an empty query does not restrict the title."
+    ))] = "",
+    status: Annotated[ListStatus, Query(
+        description="Specify once. All removes only the status restriction.",
+    )] = "All",
+    priority: Annotated[Priority | None, Query(
+        description="Specify once or omit to include all priorities.",
+    )] = None,
 ) -> TaskList:
-    """Read all committed tasks for the verified principal."""
-    tasks = await repository.list(principal.id)
-    return TaskList(tasks=tasks, has_tasks=bool(tasks))
+    """Read filtered tasks and counts for the verified principal."""
+    repeated_filters = [
+        {"loc": ("query", field)}
+        for field in ("status", "priority")
+        if len(request.query_params.getlist(field)) > 1
+    ]
+    if repeated_filters:
+        raise RequestValidationError(repeated_filters)
+    return await repository.list(
+        principal.id, query=query, status=status, priority=priority,
+    )
 
 
 @router.post(

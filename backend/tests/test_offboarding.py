@@ -380,7 +380,7 @@ async def test_retention_upgrade_preserves_prior_task_data(
 
     checks.assertEqual(await store.active_principal(token), owner)
     checks.assertCountEqual(
-        [task.id for task in await repository.list(owner)],
+        [task.id for task in (await repository.list(owner)).tasks],
         [task_id, before.id],
     )
     checks.assertEqual(
@@ -561,7 +561,8 @@ async def test_fenced_restore_checks(postgres_engine, caplog, checks):
         ("restore_reconciliation", "committed", None, None),
     ])
     checks.assertEqual(
-        [task.id for task in await repository.list(staff_owner)], [staff_task],
+        [task.id for task in (await repository.list(staff_owner)).tasks],
+        [staff_task],
     )
     for value in (token, ISSUER, str(revoked_owner), str(removed_task),
                   "Confidential task marker"):
