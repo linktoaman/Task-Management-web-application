@@ -156,7 +156,65 @@ body { margin: 0; }
 .entry-art svg { display: block; width: 100%; height: auto; }
 
 .workspace-heading, .list-heading { justify-content: space-between; }
-.workspace-controls { min-block-size: 1.5rem; }
+
+.search-filters {
+  margin-block: 1.5rem;
+  padding: clamp(.875rem, 3vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--surface);
+}
+
+.search-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: .875rem; }
+.search-field { display: grid; min-inline-size: 0; gap: .25rem; font-weight: 600; }
+.search-input { position: relative; min-inline-size: 0; }
+
+.search-field :is(input, select) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.75rem;
+  padding: .45rem .8rem;
+  border: 1px solid var(--accent);
+  border-radius: .45rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+
+.search-input input { padding-inline-start: 2.5rem; }
+.search-input svg {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: .8rem;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--accent);
+}
+
+.filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin: .875rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.filter-chips li { min-inline-size: 0; max-inline-size: 100%; }
+.filter-chip.button {
+  gap: .5rem;
+  border-color: var(--accent);
+  border-radius: 999px;
+  background: var(--tag-green);
+  text-align: start;
+}
+
+.filter-chip span:first-child { min-inline-size: 0; overflow-wrap: anywhere; }
+
+@media (min-width: 40rem) {
+  .search-fields { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
+}
 
 .task-dialog {
   inline-size: min(34rem, calc(100% - 2rem));
