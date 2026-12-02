@@ -1,0 +1,14 @@
+# Task-management rehearsal
+
+The authenticated feature needs an approved, disposable HTTPS deployment of the application with PostgreSQL, the company test IdP tenant, and approved session and CSRF settings. The backend only accepts PostgreSQL URLs. The local Vite and FastAPI commands start the application shell and health endpoint; they cannot supply authenticated acceptance evidence. The FEAT-000 public deployment setting is independent.
+
+Set `TASK_E2E_REHEARSAL_ORIGIN` to the isolated deployment and `TASK_E2E_ISOLATED_SYNTHETIC=1` only if its four test accounts are dedicated to this suite. The suite verifies the signed-in principal before resetting its list. Reset deletes all tasks owned by that principal, creates the required seed records through the real API, and uses the resulting backend IDs. Do not point it at production or shared staff accounts.
+
+Provide `e2e/.tmp/task-rehearsal.cjs` implementing the `Rehearsal` interface in `task-management.ts`. Keep credentials and this deployment-specific module out of version control:
+
+- `accountIds` binds the fixture aliases to the actual approved test principal IDs. `completeCompanySignIn` operates the real provider after Playwright clicks the application's link. It must support a controlled first decline and subsequent acceptance, and must not create a session cookie or replace an application response. An `accept` interaction submits valid company credentials; the app can still deny a revoked principal.
+- `viewports` supplies the approved desktop and mobile matrices as `{ browser: "chromium", width, height }` entries. The keyboard test checks focus and accessible names and descriptions exposed to assistive technology; it does not capture a real screen reader's spoken output.
+- `operator` uses separately authorized IT access to call the real revoke endpoint, and reads the corresponding restricted audit event by request ID. `prepareEligibleDrew` resets only the dedicated synthetic Drew fixture in the approved environment.
+- `restore` uses the approved backup, retention, and restore tools. `approve` provisions a distinct disposable recovery origin. `backup` takes a real backup before the fixture changes; `makeEligible` applies the approved policy to the retained synthetic data. `process` runs the purge and restore rehearsal in isolation and returns task IDs from restricted evidence. The isolated origin must reject HTTP access until `verify` completes reconciliation. `liveFingerprint` independently measures live service data so the suite can detect unintended changes during restore processing.
+
+Missing prerequisites are reported as blocked scenarios rather than failures against the unauthenticated shell. Search, status and priority controls are exercised through the UI; the checks do not replace missing FEAT-002 integration behavior with test-side filtering.
