@@ -1,5 +1,6 @@
 """Verify the owner-scoped task search API and its PostgreSQL predicates."""
 
+import json
 import logging
 from secrets import token_urlsafe
 from unittest.mock import AsyncMock, MagicMock
@@ -77,6 +78,7 @@ async def test_search_filter_errors(
     """Reject invalid filters without returning or logging their values.
 
     e70813cfccdf4a9db6960cd7995b5973 TASK-001 AC-001.
+    FEAT-002 TASK-003 AC-006: Verify sanitized validation and telemetry.
     """
     app, repository, token, _owner = search_app
     with caplog.at_level(logging.INFO, logger="app.requests"):
@@ -103,6 +105,7 @@ async def test_search_database_error_is_redacted(search_app, caplog, checks):
     """Do not disclose search parameters or database diagnostics on error.
 
     e70813cfccdf4a9db6960cd7995b5973 TASK-001 AC-001.
+    FEAT-002 TASK-003 AC-006: Verify sanitized dependency failures.
     """
     app, repository, token, _owner = search_app
     repository.list.side_effect = SQLAlchemyError("private-database-marker")
@@ -117,6 +120,92 @@ async def test_search_database_error_is_redacted(search_app, caplog, checks):
     for record in caplog.records:
         if record.name == "app.requests":
             checks.assertNotIn("private-", record.getMessage())
+
+
+@pytest.mark.asyncio
+async def test_search_success_and_denial_log_only_route(
+    search_app, caplog, checks,
+):
+    """FEAT-002 TASK-003 AC-006: Redact successful and denied reads."""
+    app, repository, token, owner = search_app
+    repository.list.return_value = TaskList(
+        tasks=[], has_tasks=False, total_count=0, matching_count=0,
+    )
+    marker = "synthetic-private %_"
+    params = {"query": marker, "priority": "High"}
+    with caplog.at_level(logging.INFO, logger="app.requests"):
+        async with task_client(app, token) as client:
+            success = await client.get(TASKS, params=params)
+        async with task_client(app) as client:
+            denied = await client.get(TASKS, params=params)
+
+    repository.list.assert_awaited_once_with(
+        owner, query=marker, status="All", priority="High",
+    )
+    events = [
+        json.loads(record.getMessage()) for record in caplog.records
+        if record.name == "app.requests"
+    ]
+    checks.assertEqual(len(events), 2)
+    for response, status, event in zip(
+        (success, denied), (200, 401), events, strict=True,
+    ):
+        checks.assertEqual(response.status_code, status)
+        checks.assertEqual(response.headers["cache-control"], "no-store")
+        checks.assertEqual(response.headers["referrer-policy"], "no-referrer")
+        checks.assertNotIn("synthetic-private", response.text)
+        checks.assertEqual(set(event), {
+            "event", "request_id", "route", "status", "duration_ms", "error",
+        })
+        checks.assertEqual(event["route"], TASKS)
+        checks.assertEqual(event["status"], status)
+        checks.assertEqual(
+            event["request_id"], response.headers["x-request-id"],
+        )
+        checks.assertNotIn("synthetic-private", json.dumps(event))
+
+
+@pytest.mark.asyncio
+async def test_search_openapi_matches_request_and_list(search_app, checks):
+    """FEAT-002 TASK-003 AC-006: Pin UI fields to the candidate schema."""
+    app, repository, token, _owner = search_app
+    repository.list.return_value = TaskList(
+        tasks=[], has_tasks=True, total_count=3, matching_count=0,
+    )
+    spec = app.openapi()
+    operation = spec["paths"][TASKS]["get"]
+    params = {
+        entry["name"]: entry for entry in operation["parameters"]
+        if entry["in"] == "query"
+    }
+    checks.assertEqual(set(params), {"query", "status", "priority"})
+    for parameter in params.values():
+        checks.assertFalse(parameter["required"])
+    checks.assertEqual(params["query"]["schema"]["type"], "string")
+    checks.assertEqual(params["query"]["schema"]["default"], "")
+    status_schema = params["status"]["schema"]
+    checks.assertEqual(status_schema["default"], "All")
+    checks.assertCountEqual(
+        status_schema["enum"], ["All", "Active", "Completed"],
+    )
+    priority_variants = params["priority"]["schema"]["anyOf"]
+    priorities = next(
+        item["enum"] for item in priority_variants if "enum" in item
+    )
+    checks.assertCountEqual(priorities, ["Low", "Medium", "High"])
+
+    content = operation["responses"]["200"]["content"]["application/json"]
+    schemas = spec["components"]["schemas"]
+    result_schema = schemas[content["schema"]["$ref"].rsplit("/", 1)[-1]]
+    async with task_client(app, token) as client:
+        response = await client.get(TASKS, params={
+            "query": "Review %_", "status": "Completed", "priority": "High",
+        })
+    checks.assertEqual(response.status_code, 200)
+    checks.assertEqual(set(response.json()), set(result_schema["required"]))
+    checks.assertEqual(response.json(), {
+        "tasks": [], "has_tasks": True, "total_count": 3, "matching_count": 0,
+    })
 
 
 @pytest.mark.asyncio
@@ -158,6 +247,7 @@ async def test_postgres_search_matches_and_counts(postgres_tasks, checks):
     """Check literal title-only SQL, combined filters and owner isolation.
 
     e70813cfccdf4a9db6960cd7995b5973 TASK-001 AC-001, AC-002.
+    FEAT-002 TASK-003 AC-006: Verify independent and combined predicates.
     """
     app, _, (owner_token, other_token) = postgres_tasks
     async with (
@@ -170,6 +260,8 @@ async def test_postgres_search_matches_and_counts(postgres_tasks, checks):
             ("Second review", None, "Low"),
             ("Plan", "Review %_\\ draft", "High"),
             ("Review %_\\ old", None, "High"),
+            ("Budget 100%", None, "Medium"),
+            ("Release_notes", None, "Low"),
         ):
             payload = {
                 "title": title, "description": description,
@@ -197,15 +289,17 @@ async def test_postgres_search_matches_and_counts(postgres_tasks, checks):
         })
         checks.assertEqual(created.status_code, 201)
 
-        all_owned = [0, 1, 2, 3]
+        all_owned = list(range(len(owned)))
         for params, matches in (
             ({}, all_owned),
             ({"query": ""}, all_owned),
             ({"query": " \t "}, all_owned),
             ({"query": "  rEvIeW  "}, [0, 1, 3]),
-            ({"query": "%"}, [0, 3]),
-            ({"query": "_"}, [0, 3]),
+            ({"query": "%"}, [0, 3, 4]),
+            ({"query": "_"}, [0, 3, 5]),
             ({"query": "\\"}, [0, 3]),
+            ({"status": "Active"}, [0, 1, 2, 4, 5]),
+            ({"priority": "High"}, [0, 2, 3]),
             ({"query": "review", "status": "All", "priority": "High"}, [0, 3]),
             ({"query": "%_\\", "status": "Active", "priority": "High"}, [0]),
             ({"query": "review", "status": "Completed"}, [3]),
@@ -222,3 +316,10 @@ async def test_postgres_search_matches_and_counts(postgres_tasks, checks):
                 "tasks": expected, "has_tasks": True,
                 "total_count": len(owned), "matching_count": len(expected),
             }, params)
+
+        response = await other.get(TASKS, params={"query": "review"})
+        checks.assertEqual(response.status_code, 200)
+        checks.assertEqual(response.json(), {
+            "tasks": [created.json()], "has_tasks": True,
+            "total_count": 1, "matching_count": 1,
+        })
