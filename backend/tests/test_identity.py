@@ -283,8 +283,8 @@ async def test_new_sign_in_supersedes_in_flight_callback(identity, checks):
 async def test_failed_sign_in_is_safe(identity, checks, failure, caplog):
     """FEAT-001 TASK-006 AC-011: Redact failed callbacks in app logs."""
     transport, store, company = identity
-    caplog.set_level(logging.INFO)
     caplog.set_level(logging.WARNING, logger="httpx")
+    caplog.set_level(logging.INFO)
     overrides = {
         "issuer": {"iss": "https://other.example.test"},
         "audience": {"aud": "other-client"},

@@ -10,12 +10,14 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
+    Field,
     StringConstraints,
 )
 from typing_extensions import TypedDict
 
 Priority = Literal["Low", "Medium", "High"]
 Status = Literal["Active", "Completed"]
+ListStatus = Literal["All", "Active", "Completed"]
 
 
 def _validate_text(value: str) -> str:
@@ -43,6 +45,10 @@ Title = Annotated[
 ]
 Description = Annotated[
     str, StringConstraints(strict=True), AfterValidator(_validate_text),
+]
+SearchQuery = Annotated[
+    str, StringConstraints(strip_whitespace=True),
+    AfterValidator(_validate_text),
 ]
 DueDate = Annotated[date, BeforeValidator(_parse_date)]
 
@@ -82,10 +88,14 @@ class TaskResponse(BaseModel):
 
 
 class TaskList(BaseModel):
-    """Return the current owner's tasks and whether they have any."""
+    """Return matches and counts from the current owner's task list."""
 
     tasks: list[TaskResponse]
-    has_tasks: bool
+    has_tasks: bool = Field(description="Whether the owner has any tasks.")
+    total_count: int = Field(ge=0, description="Owned tasks before filtering.")
+    matching_count: int = Field(
+        ge=0, description="Owned tasks after filtering.",
+    )
 
 
 class TaskError(BaseModel):
