@@ -68,12 +68,13 @@ Do not overwrite the live database during verification.
    encryption, restricted network access and credentials, and no user-facing
    traffic. Attach only the recovery app and authorized operators. Use synthetic
    fixtures in rehearsal and suppress external jobs and side effects until safe.
-3. Run FEAT-001 reconciliation against authoritative post-backup account and
-   deletion records under ARC-OQ-004. Verify owner isolation; invalidate or
-   reconcile restored sessions so revoked access is not resurrected; reapply
-   applicable deletion and purge decisions so deleted tasks cannot reappear.
-   Run negative access and deletion checks against the reconciled data. Keep the
-   target isolated if authoritative records, checks, or policy are unavailable.
+3. Follow the [offboarding reconciliation checklist](offboarding.md) against
+   authoritative account and deletion records under ARC-OQ-004. Verify backup
+   expiry, complete reconciliation coverage through the cutover fence, and
+   restricted audit handling. Verify owner isolation, denial of restored and
+   fresh sessions for revoked principals, and absence of previously deleted or
+   purged tasks. Keep the target isolated if authoritative records, independent
+   verification, or approved policy are unavailable.
 4. Verify application and database health, compatible schema, and critical
    reads/writes. Record the latest verified recoverable data timestamp, when
    the reconciled service meets the agreed usability criteria, and the results.
