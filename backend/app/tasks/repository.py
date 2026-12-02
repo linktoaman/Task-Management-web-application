@@ -6,7 +6,14 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.tasks.schemas import TaskCreate, TaskPatch, TaskResponse
+from app.tasks.schemas import (
+    ListStatus,
+    Priority,
+    TaskCreate,
+    TaskList,
+    TaskPatch,
+    TaskResponse,
+)
 
 
 class SubmissionConflict(Exception):
@@ -21,8 +28,17 @@ _LOCK_OWNER = text("""
     SELECT id FROM auth_principal WHERE id = :owner_id AND enabled FOR SHARE
 """)
 _LIST = text("""
-    SELECT id, title, description, due_date, priority, status FROM task
-    WHERE owner_id = :owner_id ORDER BY id
+    WITH totals AS (
+        SELECT count(*) AS total_count FROM task WHERE owner_id = :owner_id
+    )
+    SELECT totals.total_count, task.id, task.title, task.description,
+           task.due_date, task.priority, task.status
+    FROM totals
+    LEFT JOIN task ON task.owner_id = :owner_id
+        AND (:query = '' OR strpos(lower(task.title), lower(:query)) > 0)
+        AND (:status = 'All' OR task.status = :status)
+        AND (CAST(:priority AS text) IS NULL OR task.priority = :priority)
+    ORDER BY task.id
 """)
 _GET = text("""
     SELECT id, title, description, due_date, priority, status FROM task
@@ -84,14 +100,27 @@ class TaskRepository:
     def __init__(self, engine: AsyncEngine) -> None:
         self.engine = engine
 
-    async def list(self, owner_id: UUID) -> list[TaskResponse]:
-        """Read the owner's committed tasks in a stable order."""
+    async def list(
+        self, owner_id: UUID, *, query: str = "", status: ListStatus = "All",
+        priority: Priority | None = None,
+    ) -> TaskList:
+        """Read ordered matches and the unfiltered total in one snapshot."""
         async with self.engine.begin() as connection:
             await _require_enabled_owner(connection, owner_id)
-            result = await connection.execute(_LIST, {"owner_id": owner_id})
-            return [
-                TaskResponse.model_validate(row) for row in result.mappings()
+            result = await connection.execute(_LIST, {
+                "owner_id": owner_id, "query": query, "status": status,
+                "priority": priority,
+            })
+            rows = result.mappings().all()
+            total_count = rows[0]["total_count"]
+            tasks = [
+                TaskResponse.model_validate(row)
+                for row in rows if row["id"] is not None
             ]
+            return TaskList(
+                tasks=tasks, has_tasks=total_count > 0,
+                total_count=total_count, matching_count=len(tasks),
+            )
 
     async def create(
         self, owner_id: UUID, submission_key: UUID, payload: TaskCreate,

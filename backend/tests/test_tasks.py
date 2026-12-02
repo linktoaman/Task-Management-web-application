@@ -1,50 +1,25 @@
 """Verify the task contract with unit and PostgreSQL integration tests."""
 
 import asyncio
-from hashlib import sha256
-from importlib import import_module
-from os import getenv
 from secrets import token_urlsafe
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import make_url, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.schema import CreateSchema, DropSchema
+from task_support import (
+    ORIGIN,
+    TASKS,
+    WRITE_HEADERS,
+    submission_headers,
+    task_client,
+)
 
 from app.auth.principals import get_store
-from app.auth.sessions import SESSION_COOKIE, SessionStore
 from app.main import create_app
 from app.tasks.repository import TaskRepository
-from app.tasks.schemas import TaskResponse
-
-ORIGIN = "https://tasks.example.test"
-TASKS = "/api/tasks"
-WRITE_HEADERS = {"Origin": ORIGIN, "X-CSRF-Protection": "1"}
-
-
-def _client(app, token=None):
-    return AsyncClient(
-        transport=ASGITransport(app=app), base_url=ORIGIN,
-        cookies={SESSION_COOKIE: token} if token else None,
-        headers=WRITE_HEADERS,
-    )
-
-
-def _key(key=None):
-    return {"Idempotency-Key": str(key or uuid4())}
-
-
-def _apply_migrations(connection):
-    with Operations.context(MigrationContext.configure(connection)):
-        for revision in ("001_company_identity", "002_owner_tasks"):
-            import_module(f"migrations.versions.{revision}").upgrade()
+from app.tasks.schemas import TaskList, TaskResponse
 
 
 class _UnitSessionStore:
@@ -77,8 +52,10 @@ async def test_create_validation(payload, fields, checks):
     store = _UnitSessionStore(token)
     app.dependency_overrides[get_store] = lambda: store
     try:
-        async with _client(app, token) as client:
-            response = await client.post(TASKS, json=payload, headers=_key())
+        async with task_client(app, token) as client:
+            response = await client.post(
+                TASKS, json=payload, headers=submission_headers(),
+            )
         checks.assertEqual(response.status_code, 422)
         checks.assertEqual(response.json(), {
             "detail": "Invalid request", "fields": fields,
@@ -109,9 +86,9 @@ async def test_body_decoding_uses_session_dependency(method, checks):
     mutation.return_value = task
     app.state.task_repository = repository
     app.dependency_overrides[get_store] = lambda: store
-    headers = {**_key(key), "Content-Type": "application/json"}
+    headers = {**submission_headers(key), "Content-Type": "application/json"}
     try:
-        async with _client(app, token) as client:
+        async with task_client(app, token) as client:
             malformed = await client.request(
                 method, item, headers=headers, content=b'{"private":',
             )
@@ -132,7 +109,7 @@ async def test_body_decoding_uses_session_dependency(method, checks):
             checks.assertEqual(mutation.await_args.args[:2], (
                 store.owner, key if method == "POST" else task.id,
             ))
-        async with _client(app) as client:
+        async with task_client(app) as client:
             signed_out = await client.request(
                 method, item, headers=headers, content=b"{",
             )
@@ -149,7 +126,7 @@ async def test_signed_out_tasks_require_authentication(checks):
     7415ae8993b948b0ba46207b88bb7a41 TASK-002 AC-004.
     """
     item = f"{TASKS}/{uuid4()}"
-    async with _client(create_app()) as client:
+    async with task_client(create_app()) as client:
         responses = [
             await client.get(TASKS),
             await client.post(TASKS, json={}),
@@ -176,13 +153,17 @@ async def test_task_list_distinguishes_empty_and_unavailable(checks):
         priority="Medium", status="Active",
     )
     repository.list.side_effect = [
-        [task], [], SQLAlchemyError("private marker"),
+        TaskList(
+            tasks=[task], has_tasks=True, total_count=1, matching_count=1,
+        ),
+        TaskList(tasks=[], has_tasks=False, total_count=0, matching_count=0),
+        SQLAlchemyError("private marker"),
     ]
     app = create_app()
     app.state.task_repository = repository
     app.dependency_overrides[get_store] = lambda: store
     try:
-        async with _client(app, token) as client:
+        async with task_client(app, token) as client:
             ready = await client.get(TASKS)
             empty = await client.get(TASKS)
             unavailable = await client.get(TASKS)
@@ -190,9 +171,13 @@ async def test_task_list_distinguishes_empty_and_unavailable(checks):
         checks.assertEqual(ready.status_code, 200)
         checks.assertEqual(ready.json(), {
             "tasks": [task.model_dump(mode="json")], "has_tasks": True,
+            "total_count": 1, "matching_count": 1,
         })
         checks.assertEqual(empty.status_code, 200)
-        checks.assertEqual(empty.json(), {"tasks": [], "has_tasks": False})
+        checks.assertEqual(empty.json(), {
+            "tasks": [], "has_tasks": False,
+            "total_count": 0, "matching_count": 0,
+        })
         checks.assertEqual(unavailable.status_code, 503)
         checks.assertEqual(unavailable.json(), {"detail": "Unavailable"})
         checks.assertEqual(session.status_code, 200)
@@ -208,7 +193,7 @@ async def test_task_list_distinguishes_empty_and_unavailable(checks):
 async def test_same_build_task_openapi(monkeypatch, checks):
     """FEAT-001 TASK-006 AC-011: Verify typed same-build API contracts."""
     monkeypatch.setenv("TASK_DOCS_ENABLED", "true")
-    async with _client(create_app()) as client:
+    async with task_client(create_app()) as client:
         response = await client.get("/openapi.json")
 
     checks.assertEqual(response.status_code, 200)
@@ -256,6 +241,8 @@ async def test_same_build_task_openapi(monkeypatch, checks):
                 "items": {"$ref": "#/components/schemas/TaskResponse"},
             },
             "has_tasks": {"type": "boolean"},
+            "total_count": {"type": "integer", "minimum": 0},
+            "matching_count": {"type": "integer", "minimum": 0},
         }),
         ("TaskValidationError", {
             "detail": {"type": "string"},
@@ -309,7 +296,7 @@ async def test_task_writes_require_csrf_before_repository(method, checks):
     path = TASKS if method == "POST" else f"{TASKS}/{uuid4()}"
     payload = {} if method == "DELETE" else {"json": {"title": "Review"}}
     try:
-        async with _client(app, token) as client:
+        async with task_client(app, token) as client:
             client.headers.clear()
             for headers in (
                 {"Origin": ORIGIN},
@@ -317,64 +304,14 @@ async def test_task_writes_require_csrf_before_repository(method, checks):
                 {**WRITE_HEADERS, "Origin": "https://other.example.test"},
             ):
                 denied = await client.request(
-                    method, path, headers={**headers, **_key()}, **payload,
+                    method, path,
+                    headers={**headers, **submission_headers()}, **payload,
                 )
                 checks.assertEqual(denied.status_code, 403)
                 checks.assertEqual(denied.headers["cache-control"], "no-store")
         checks.assertEqual(repository.mock_calls, [])
     finally:
         app.dependency_overrides.clear()
-
-
-@pytest_asyncio.fixture
-async def postgres_tasks():
-    """Provision two enabled principals and sessions in a disposable schema."""
-    database_url = getenv("TASK_TEST_DATABASE_URL")
-    if not database_url:
-        pytest.skip("Set TASK_TEST_DATABASE_URL to a disposable PostgreSQL DB")
-    url = make_url(database_url).set(drivername="postgresql+psycopg")
-    schema = f"tasks_test_{uuid4().hex}"
-    admin = create_async_engine(url, hide_parameters=True)
-    engine = create_async_engine(
-        url, connect_args={"options": f"-csearch_path={schema}"},
-        hide_parameters=True,
-    )
-    tokens = [token_urlsafe(32), token_urlsafe(32)]
-    try:
-        async with admin.begin() as connection:
-            await connection.execute(CreateSchema(schema))
-        async with engine.begin() as connection:
-            await connection.run_sync(_apply_migrations)
-            for token in tokens:
-                principal = uuid4()
-                await connection.execute(text("""
-                    INSERT INTO auth_principal (id, issuer, subject, enabled)
-                    VALUES (:id, :issuer, :subject, true)
-                """), {
-                    "id": principal, "issuer": "https://identity.example.test",
-                    "subject": str(principal),
-                })
-                await connection.execute(text("""
-                    INSERT INTO auth_session
-                        (token_digest, principal_id, expires_at)
-                    VALUES (:digest, :id, now() + interval '10 minutes')
-                """), {
-                    "digest": sha256(token.encode()).digest(), "id": principal,
-                })
-        app = create_app()
-        app.state.auth_origin = ORIGIN
-        app.state.session_store = SessionStore(engine)
-        app.state.task_repository = TaskRepository(engine)
-        yield app, engine, tokens
-    finally:
-        await engine.dispose()
-        try:
-            async with admin.begin() as connection:
-                await connection.execute(
-                    DropSchema(schema, cascade=True, if_exists=True),
-                )
-        finally:
-            await admin.dispose()
 
 
 @pytest.mark.asyncio
@@ -384,15 +321,17 @@ async def test_postgres_task_lifecycle(postgres_tasks, checks):
     7415ae8993b948b0ba46207b88bb7a41 TASK-002 AC-003.
     """
     app, engine, (owner_token, _) = postgres_tasks
-    headers = _key()
+    headers = submission_headers()
     payload = {"title": "  Review  "}
-    async with _client(app, owner_token) as owner:
+    async with task_client(app, owner_token) as owner:
         invalid = await owner.post(
-            TASKS, json={**payload, "due_date": "2023-02-29"}, headers=_key(),
+            TASKS, json={**payload, "due_date": "2023-02-29"},
+            headers=submission_headers(),
         )
         checks.assertEqual(invalid.status_code, 422)
         checks.assertEqual((await owner.get(TASKS)).json(), {
             "tasks": [], "has_tasks": False,
+            "total_count": 0, "matching_count": 0,
         })
         created = await owner.post(TASKS, json=payload, headers=headers)
         checks.assertEqual(created.status_code, 201)
@@ -420,15 +359,17 @@ async def test_postgres_task_lifecycle(postgres_tasks, checks):
         })
         checks.assertEqual(reopened.status_code, 200)
         checks.assertEqual(reopened.json(), {**task, "priority": "High"})
-    async with _client(app, owner_token) as owner:
+    async with task_client(app, owner_token) as owner:
         checks.assertEqual((await owner.get(TASKS)).json(), {
             "tasks": [reopened.json()], "has_tasks": True,
+            "total_count": 1, "matching_count": 1,
         })
         deleted = await owner.delete(item)
         checks.assertEqual(deleted.status_code, 204)
         checks.assertEqual(deleted.content, b"")
         checks.assertEqual((await owner.get(TASKS)).json(), {
             "tasks": [], "has_tasks": False,
+            "total_count": 0, "matching_count": 0,
         })
         checks.assertEqual((await owner.delete(item)).status_code, 404)
         retry = await owner.post(TASKS, json=payload, headers=headers)
@@ -446,11 +387,11 @@ async def test_postgres_owner_and_retry_isolation(postgres_tasks, checks):
     7415ae8993b948b0ba46207b88bb7a41 TASK-002 AC-004.
     """
     app, _, (owner_token, other_token) = postgres_tasks
-    headers = _key()
+    headers = submission_headers()
     payload = {"title": "Owner task", "description": "Private notes"}
     async with (
-        _client(app, owner_token) as owner,
-        _client(app, other_token) as other,
+        task_client(app, owner_token) as owner,
+        task_client(app, other_token) as other,
     ):
         first, retry = await asyncio.gather(
             owner.post(TASKS, json=payload, headers=headers),
@@ -469,6 +410,7 @@ async def test_postgres_owner_and_retry_isolation(postgres_tasks, checks):
         })
         checks.assertEqual((await other.get(TASKS)).json(), {
             "tasks": [], "has_tasks": False,
+            "total_count": 0, "matching_count": 0,
         })
         theirs = await other.post(
             TASKS, json={"title": "Other task"}, headers=headers,
@@ -487,6 +429,7 @@ async def test_postgres_owner_and_retry_isolation(postgres_tasks, checks):
             checks.assertEqual(denied.json(), absent.json())
         checks.assertEqual((await owner.get(TASKS)).json(), {
             "tasks": [task], "has_tasks": True,
+            "total_count": 1, "matching_count": 1,
         })
         for _attempt in range(2):
             updated = await owner.patch(item, json={"status": "Completed"})
@@ -494,6 +437,7 @@ async def test_postgres_owner_and_retry_isolation(postgres_tasks, checks):
             checks.assertEqual(updated.json(), {**task, "status": "Completed"})
         checks.assertEqual((await other.get(TASKS)).json(), {
             "tasks": [theirs.json()], "has_tasks": True,
+            "total_count": 1, "matching_count": 1,
         })
 
 
