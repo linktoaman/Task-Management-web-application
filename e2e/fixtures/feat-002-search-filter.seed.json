@@ -1,0 +1,249 @@
+{
+  "featureId": "FEAT-002",
+  "configuration": {
+    "source": "approved test configuration",
+    "missingValuePolicy": "Block the affected staging or staff check; do not substitute defaults.",
+    "scope": "Synthetic accounts and tasks only. Reset seed state before each scenario. Task ownership is fixture metadata, not a task field.",
+    "requiredKeys": {
+      "PRD OQ-004 / ARC-OQ-007": ["desktopBrowserViewports", "mobileBrowserViewports", "accessibilitySetup"],
+      "ARC-OQ-005": ["perUserTaskVolume", "taskDistribution", "concurrency", "requestMix", "warmUpAndSampleWindow", "observationPoint", "latencyPercentile", "latencyThreshold", "errorAndTimeoutRules"],
+      "PRD OQ-002": ["staffSample", "approvedPromptPairs", "timingProtocol", "correctnessRules", "aggregation", "preSwitchBaseline", "minimumImprovement"]
+    }
+  },
+  "accounts": {
+    "avery": { "id": "00000000-0000-4000-8000-000000000001", "name": "Avery", "eligible": true },
+    "blair": { "id": "00000000-0000-4000-8000-000000000002", "name": "Blair", "eligible": true },
+    "casey": { "id": "00000000-0000-4000-8000-000000000003", "name": "Casey", "eligible": true }
+  },
+  "tasks": {
+    "update-report": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000201",
+        "title": "Update Report",
+        "description": "Add the final figures.",
+        "due_date": "2027-02-12",
+        "priority": "High",
+        "status": "Completed"
+      },
+      "metadata": { "owner": "avery" }
+    },
+    "draft-report": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000202",
+        "title": "Draft Report",
+        "description": "Gather notes from the review.",
+        "due_date": "2027-02-15",
+        "priority": "High",
+        "status": "Active"
+      },
+      "metadata": { "owner": "avery" }
+    },
+    "archive-report": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000203",
+        "title": "Archive Report",
+        "description": null,
+        "due_date": null,
+        "priority": "Medium",
+        "status": "Completed"
+      },
+      "metadata": { "owner": "avery" }
+    },
+    "reconcile-invoices": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000204",
+        "title": "Reconcile Invoices",
+        "description": "Check the port fees.",
+        "due_date": "2027-02-12",
+        "priority": "High",
+        "status": "Completed"
+      },
+      "metadata": { "owner": "avery" }
+    },
+    "board-report": {
+      "task": {
+        "id": "00000000-0000-4000-8000-000000000205",
+        "title": "Board Report",
+        "description": "Summarize the board's decisions.",
+        "due_date": null,
+        "priority": "High",
+        "status": "Completed"
+      },
+      "metadata": { "owner": "blair" }
+    }
+  },
+  "queryCases": {
+    "unfiltered-list": {
+      "account": "avery", "criteria": {},
+      "expectedTasks": ["update-report", "draft-report", "archive-report", "reconcile-invoices"],
+      "has_tasks": true, "total_count": 4, "matching_count": 4
+    },
+    "title-substring": {
+      "account": "avery", "queryVariants": ["port", "PORT"],
+      "expectedTasks": ["update-report", "draft-report", "archive-report"],
+      "has_tasks": true, "total_count": 4, "matching_count": 3
+    },
+    "combined-report": {
+      "account": "avery", "criteria": { "query": "report", "status": "Completed", "priority": "High" },
+      "expectedTasks": ["update-report"],
+      "has_tasks": true, "total_count": 4, "matching_count": 1
+    },
+    "without-query": {
+      "account": "avery", "criteria": { "status": "Completed", "priority": "High" },
+      "expectedTasks": ["update-report", "reconcile-invoices"]
+    },
+    "without-status": {
+      "account": "avery", "criteria": { "query": "report", "priority": "High" },
+      "expectedTasks": ["update-report", "draft-report"]
+    },
+    "without-priority": {
+      "account": "avery", "criteria": { "query": "report", "status": "Completed" },
+      "expectedTasks": ["update-report", "archive-report"]
+    },
+    "empty-workspace": {
+      "account": "casey", "criteria": {}, "expectedTasks": [],
+      "has_tasks": false, "total_count": 0, "matching_count": 0, "emptyState": "No tasks yet"
+    },
+    "empty-workspace-filtered": {
+      "account": "casey", "criteria": { "query": "report", "status": "Completed", "priority": "High" },
+      "expectedTasks": [], "has_tasks": false, "total_count": 0, "matching_count": 0, "emptyState": "No tasks yet"
+    },
+    "unmatched-title": {
+      "account": "avery", "criteria": { "query": "travel agenda" }, "expectedTasks": [],
+      "has_tasks": true, "total_count": 4, "matching_count": 0, "emptyState": "No matching tasks"
+    },
+    "unmatched-combined": {
+      "account": "avery", "criteria": { "query": "travel agenda", "status": "Completed", "priority": "High" },
+      "expectedTasks": [], "has_tasks": true, "total_count": 4, "matching_count": 0, "emptyState": "No matching tasks"
+    },
+    "unmatched-without-priority": {
+      "account": "avery", "criteria": { "query": "travel agenda", "status": "Completed" },
+      "expectedTasks": [], "has_tasks": true, "total_count": 4, "matching_count": 0, "emptyState": "No matching tasks"
+    },
+    "blair-combined": {
+      "account": "blair", "criteria": { "query": "report", "status": "Completed", "priority": "High" },
+      "expectedTasks": ["board-report"], "has_tasks": true, "total_count": 1, "matching_count": 1
+    },
+    "blair-unmatched": {
+      "account": "blair", "criteria": { "query": "update", "status": "Completed", "priority": "High" },
+      "expectedTasks": [], "has_tasks": true, "total_count": 1, "matching_count": 0, "emptyState": "No matching tasks"
+    },
+    "blair-defaults": {
+      "account": "blair", "criteria": {}, "expectedTasks": ["board-report"],
+      "has_tasks": true, "total_count": 1, "matching_count": 1
+    },
+    "combined-invoices": {
+      "account": "avery", "criteria": { "query": "invoices", "status": "Completed", "priority": "High" },
+      "expectedTasks": ["reconcile-invoices"], "has_tasks": true, "total_count": 4, "matching_count": 1
+    },
+    "common-title": {
+      "account": "avery", "criteria": { "query": "report" },
+      "expectedTasks": ["update-report", "draft-report", "archive-report"]
+    }
+  },
+  "failureCases": {
+    "combined-search-retry": {
+      "queryCase": "combined-report", "firstAttempt": { "status": 503, "body": { "detail": "Unavailable" } },
+      "expectedDuringFailure": { "loadError": true, "retryAvailable": true, "emptyState": null },
+      "retryQueryCase": "combined-report"
+    },
+    "signed-out-search": {
+      "queryCase": "combined-report", "session": "signed out",
+      "expectedResponse": { "status": 401, "body": { "detail": "Sign-in required" } },
+      "resultFieldsAbsent": ["tasks", "has_tasks", "total_count", "matching_count"]
+    },
+    "combined-search-storage-failure": {
+      "queryCase": "combined-report",
+      "fault": {
+        "trigger": "Fail the next matching authenticated task-list read after the successful search.",
+        "boundary": "Task storage, inside the real task service; do not intercept or replace the HTTP response.",
+        "type": "Database read error handled by the task route",
+        "diagnosticQueryFrom": "combined-report",
+        "diagnosticTaskContentsFrom": ["update-report"]
+      },
+      "expectedServiceResponse": { "status": 503, "body": { "detail": "Unavailable" } },
+      "resultFieldsAbsent": ["tasks", "has_tasks", "total_count", "matching_count"]
+    },
+    "private-search-diagnostics": {
+      "successfulQueryCase": "combined-report", "failedSearchCase": "combined-search-storage-failure",
+      "forbiddenQuery": "report",
+      "forbiddenTaskContentsFrom": ["update-report", "draft-report", "archive-report", "reconcile-invoices", "board-report"],
+      "inspect": ["actual task-service failure response", "workspace error", "diagnostics from both searches in all enabled logging layers"]
+    }
+  },
+  "journeyCases": {
+    "approved-screen-recovery": {
+      "account": "avery", "matrixFrom": ["desktopBrowserViewports", "mobileBrowserViewports"],
+      "querySequence": ["combined-report", "unmatched-combined", "unfiltered-list"],
+      "expected": { "controlsClipped": false, "horizontalPageScrolling": false }
+    },
+    "desktop-keyboard-recovery": {
+      "account": "avery", "matrixFrom": ["desktopBrowserViewports", "accessibilitySetup"],
+      "querySequence": ["unmatched-combined", "unmatched-without-priority", "unfiltered-list"],
+      "expected": { "visibleFocus": true, "controlsLabeled": true, "resultsFeedbackAvailable": true,
+        "focusAfterRemovingPriority": "priority", "focusAfterClearAll": "title search" }
+    }
+  },
+  "mutationCases": {
+    "complete-and-reopen": {
+      "account": "avery", "task": "draft-report",
+      "initialCriteria": { "query": "report", "status": "Active", "priority": "High" },
+      "expectedInitialTasks": ["draft-report"],
+      "expectedAfterComplete": [],
+      "switchStatusTo": "Completed", "expectedAfterStatusChange": ["update-report", "draft-report"],
+      "expectedAfterReopen": ["update-report"]
+    },
+    "rename-matching-task": {
+      "queryCase": "combined-report", "task": "update-report", "edit": { "title": "Update Summary" },
+      "expectedTasks": [], "total_count": 4, "matching_count": 0, "emptyState": "No matching tasks"
+    },
+    "delete-matching-task": {
+      "queryCase": "combined-report", "task": "update-report", "confirmDeletion": true,
+      "expectedTasks": [], "total_count": 3, "matching_count": 0, "emptyState": "No matching tasks"
+    }
+  },
+  "responseOrderCases": {
+    "newer-selection-wins": {
+      "requestOrder": ["combined-report", "combined-invoices"],
+      "responseOrder": ["combined-invoices", "combined-report"],
+      "expectedFinalQueryCase": "combined-invoices"
+    },
+    "new-account-wins": {
+      "requestOrder": ["combined-report", "blair-defaults"],
+      "betweenRequests": ["Avery signs out", "Blair signs in"],
+      "responseOrder": ["blair-defaults", "combined-report"],
+      "expectedFinalQueryCase": "blair-defaults"
+    }
+  },
+  "measurementCases": {
+    "staging-list-workload": {
+      "environment": "staging with approved representative synthetic data",
+      "configurationRef": "ARC-OQ-005",
+      "workloadShapes": {
+        "unfiltered": "unfiltered-list", "combined": "combined-report",
+        "common": "common-title", "no-match": "unmatched-title"
+      },
+      "queryCasesAreRepresentativeShapes": true,
+      "evidence": ["candidate digest and approval reference", "UTC observation window and observation point",
+        "per-user volume, concurrency and mix", "owned results and counts", "sample sizes, errors and timeouts",
+        "observed percentile latency and threshold comparison by shape and overall"]
+    },
+    "staff-find-task-timing": {
+      "configurationRef": "PRD OQ-002",
+      "promptPairForApproval": {
+        "baseline": { "prompt": "Find the completed high-priority task about updating the report.", "expectedTask": "update-report" },
+        "app": { "prompt": "Find the completed high-priority task about reconciling invoices.", "expectedTask": "reconcile-invoices" }
+      },
+      "baselineTiming": "Current tools before staff switch; same approved protocol for baseline and app.",
+      "evidence": ["approved comparable prompts and protocol", "correct task identification", "de-identified timing comparison against the approved improvement target"]
+    }
+  },
+  "scenarios": {
+    "FAC-001": ["unfiltered-list", "title-substring", "combined-report", "without-query", "without-status", "without-priority"],
+    "FAC-002": ["empty-workspace", "unmatched-title", "unfiltered-list", "combined-search-retry"],
+    "FAC-003": ["combined-report", "blair-combined", "blair-unmatched", "empty-workspace-filtered", "private-search-diagnostics", "combined-search-storage-failure", "signed-out-search"],
+    "FAC-004": ["approved-screen-recovery", "desktop-keyboard-recovery"],
+    "FAC-005": ["complete-and-reopen", "rename-matching-task", "delete-matching-task", "newer-selection-wins", "new-account-wins"],
+    "FAC-006": ["staging-list-workload", "staff-find-task-timing"]
+  }
+}
