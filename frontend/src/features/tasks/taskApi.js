@@ -1,3 +1,9 @@
+export const DEFAULT_CRITERIA = Object.freeze({ query: '', status: 'All', priority: '' });
+
+export function isRestricted({ query, status, priority }) {
+  return Boolean(query.trim() || status !== DEFAULT_CRITERIA.status || priority);
+}
+
 async function request(path, { method = 'GET', signal, body, key } = {}) {
   const headers = { Accept: 'application/json' };
   if (method !== 'GET') {
@@ -42,16 +48,32 @@ export async function loadSession(signal) {
   return accountId;
 }
 
-export async function loadTasks(signal) {
-  const response = await read('/api/tasks', { signal });
+export async function loadTasks({ query, status, priority }, signal) {
+  const params = new URLSearchParams();
+  const title = query.trim();
+  if (title) {
+    params.set('query', title);
+  }
+  if (status !== DEFAULT_CRITERIA.status) {
+    params.set('status', status);
+  }
+  if (priority) {
+    params.set('priority', priority);
+  }
+  const search = params.toString();
+  const response = await read(search ? `/api/tasks?${search}` : '/api/tasks', { signal });
   if (response.status === 401) {
     return { kind: 'signed-out' };
   }
-  const { tasks } = await response.json();
-  if (!Array.isArray(tasks)) {
+  const {
+    tasks, has_tasks: hasTasks, total_count: totalCount, matching_count: matchingCount,
+  } = await response.json();
+  if (!Array.isArray(tasks) || typeof hasTasks !== 'boolean'
+    || !Number.isInteger(totalCount) || !Number.isInteger(matchingCount)
+    || matchingCount < 0 || totalCount < matchingCount) {
     throw new Error('Invalid task list');
   }
-  return { kind: 'ready', tasks };
+  return { kind: 'ready', tasks, hasTasks, totalCount, matchingCount };
 }
 
 export async function signOut() {

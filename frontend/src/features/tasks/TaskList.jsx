@@ -15,7 +15,7 @@ function TaskCell({ label, children }) {
 }
 
 export default function TaskList({
-  tasks, onEdit, onDelete, onStatusResolved, onSessionLost, refreshing,
+  tasks, onEdit, onDelete, onStatusChange, statusPending, statusFailure, refreshing,
 }) {
   return (
     <table className="task-table" role="table" aria-labelledby="task-list-heading">
@@ -46,7 +46,8 @@ export default function TaskList({
             </TaskCell>
             <TaskCell label="Actions">
               <TaskActions task={task} onEdit={onEdit} onDelete={onDelete}
-                onStatusResolved={onStatusResolved} onSessionLost={onSessionLost}
+                onStatusChange={onStatusChange} statusPending={statusPending}
+                statusFailure={statusFailure?.taskId === task.id ? statusFailure : null}
                 refreshing={refreshing} />
             </TaskCell>
           </tr>

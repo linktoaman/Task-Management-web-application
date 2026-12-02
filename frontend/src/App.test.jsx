@@ -28,7 +28,16 @@ function mockSignedIn(taskRequest) {
 }
 
 function tasksResponse(tasks) {
-  return { status: 200, ok: true, json: async () => ({ tasks }) };
+  return {
+    status: 200,
+    ok: true,
+    json: async () => ({
+      tasks,
+      has_tasks: tasks.length > 0,
+      total_count: tasks.length,
+      matching_count: tasks.length,
+    }),
+  };
 }
 
 async function renderApp() {
